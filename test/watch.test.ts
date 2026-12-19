@@ -62,6 +62,24 @@ describe('resumableStream', () => {
         expect(starts[1].resumeAfter).toBeUndefined();
     });
 
+    it('reports resync only after the fresh stream answers', async () => {
+        const { open, starts } = scripted([
+            { resps: [], error: new ConnectError('gone', Code.OutOfRange) },
+            { resps: [{ resumeToken: tok(5) }, { resumeToken: tok(6), event: 'b' }] },
+        ]);
+        const gen = resumableStream(open, fast);
+        const first = await gen.next();
+        expect(first.value).toEqual({ kind: 'resync' });
+        // The second stream was already opened when resync was reported.
+        expect(starts.length).toBe(2);
+        await gen.return(undefined);
+    });
+
+    it('throws OutOfRange when reconnect is false', async () => {
+        const { open } = scripted([{ resps: [], error: new ConnectError('gone', Code.OutOfRange) }]);
+        await expect(take(resumableStream(open, { reconnect: false }), 1)).rejects.toMatchObject({ code: Code.OutOfRange });
+    });
+
     it('throws errors a reconnect cannot fix', async () => {
         const { open } = scripted([{ resps: [], error: new ConnectError('no', Code.PermissionDenied) }]);
         await expect(take(resumableStream(open, fast), 1)).rejects.toMatchObject({ code: Code.PermissionDenied });
