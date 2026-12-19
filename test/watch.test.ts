@@ -48,7 +48,8 @@ describe('resumableStream', () => {
         expect(items.map((i) => (i.kind === 'event' ? i.event : i.kind))).toEqual(['a', 'b']);
         expect(starts[0].resumeAfter).toBeUndefined();
         expect(starts[1].resumeAfter).toEqual(tok(3));
-        expect(seen).toEqual([1, 2, 3, 4]);
+        // Token 4 belongs to event b; the consumer stopped while handling it, so it is not reported.
+        expect(seen).toEqual([1, 2, 3]);
     });
 
     it('yields resync and starts fresh on OutOfRange', async () => {

@@ -133,6 +133,12 @@ export interface ChangeEvent<T = Document> {
 
 /** Client options */
 export interface MongoRPCClientOptions extends TransportOptions {
+    /**
+     * Turn on the offline cache and write queue. Reads fall back to cached
+     * data when the server is unreachable, and writes by id are applied
+     * locally at once and sent when the connection returns.
+     */
+    offline?: import('./offline/sync').OfflineOptions;
     /** API key for authentication */
     apiKey?: string;
     /** JWT token for authentication */

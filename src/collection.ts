@@ -3,7 +3,7 @@
  */
 
 import { create } from '@bufbuild/protobuf';
-import type { Client } from '@connectrpc/connect';
+import { Code, ConnectError, type Client } from '@connectrpc/connect';
 import type { MongoRPC } from './gen/mongorpc/v1/mongorpc_pb.js';
 import {
     type Value,
@@ -31,9 +31,41 @@ import type {
 } from './types';
 import type { MongoRPCClient } from './client';
 import { QueryBuilder } from './query';
+import { objectId } from './document';
+import { isNetworkError, type LocalQuery, type OfflineSync } from './offline/sync';
 import { resumableStream, type OpenStream, type WatchOptions } from './watch';
 import { ChangeEventType, type ChangeEvent as ProtoChangeEvent } from './gen/mongorpc/v1/mongorpc_pb.js';
 import type { ChangeEvent } from './types';
+
+/** Where a read is served from when offline support is on. */
+export interface ReadOptions {
+    /**
+     * `default`: the server, falling back to the cache when it cannot be
+     * reached. `server`: the server only. `cache`: the cache only.
+     */
+    source?: 'default' | 'server' | 'cache';
+}
+
+function normalizeSort(sort: unknown): LocalQuery['sort'] {
+    if (!sort) return undefined;
+    const entries: Array<[string, unknown]> = Array.isArray(sort) ? sort.map(([k, d]) => [String(k), d]) : Object.entries(sort);
+    const out: Record<string, 1 | -1> = {};
+    for (const [k, d] of entries) out[k] = d === -1 || d === 'desc' || d === 'descending' ? -1 : 1;
+    return out;
+}
+
+function localQuery(options: FindOptions<any>): LocalQuery {
+    return {
+        filter: options.filter as Record<string, unknown> | undefined,
+        sort: normalizeSort(options.sort),
+        limit: options.limit,
+        skip: options.skip,
+    };
+}
+
+function isNotFound(err: unknown): boolean {
+    return err instanceof ConnectError && err.code === Code.NotFound;
+}
 
 const OPERATION_TYPES: Record<number, ChangeEvent['operationType']> = {
     [ChangeEventType.INSERT]: 'insert',
@@ -171,7 +203,11 @@ function fromProtoDocument(doc: ProtoDocument | undefined): Record<string, unkno
 function toProtoDocument(doc: Document): ProtoDocument {
     const fields: Record<string, Value> = {};
     for (const [k, v] of Object.entries(doc)) {
-        if (v !== undefined) {
+        if (k === '_id' && typeof v === 'string' && /^[0-9a-fA-F]{24}$/.test(v)) {
+            // Documents come back with ObjectId _ids as hex strings; send them
+            // back as ObjectIds so client-generated ids round-trip.
+            fields[k] = create(ValueSchema, { valueType: { case: 'objectIdValue', value: create(ObjectIdSchema, { hex: v }) } });
+        } else if (v !== undefined) {
             fields[k] = toProtoValue(v);
         }
     }
@@ -248,10 +284,32 @@ export class Collection<T extends Record<string, unknown> = Document> {
         return this.client.getHeaders();
     }
 
+    private get offline(): OfflineSync | undefined {
+        return this.client.offline;
+    }
+
     /**
      * Find documents matching the filter.
      */
-    async find(options: FindOptions<T> = {}): Promise<T[]> {
+    async find(options: FindOptions<T> & ReadOptions = {}): Promise<T[]> {
+        const off = this.offline;
+        if (!off) return this.serverFind(options);
+        const q = localQuery(options);
+        if (options.source === 'cache') {
+            return (await off.queryLocal<T>(this.database, this.name, q)).documents;
+        }
+        try {
+            const docs = await this.serverFind(options);
+            await off.recordQuery(this.database, this.name, q, docs as Document[]);
+        } catch (err) {
+            if (options.source === 'server' || !isNetworkError(err)) throw err;
+            off.online = false;
+        }
+        return (await off.queryLocal<T>(this.database, this.name, q)).documents;
+    }
+
+    /** @internal Query the server, bypassing the offline cache. */
+    async serverFind(options: FindOptions<T> = {}): Promise<T[]> {
         const response = await this.grpc.listDocuments({
             database: this.database,
             collection: this.name,
@@ -273,7 +331,27 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Find a document by ID.
      */
-    async findById(id: ObjectId): Promise<T | null> {
+    async findById(id: ObjectId, options: ReadOptions = {}): Promise<T | null> {
+        const off = this.offline;
+        if (!off) return this.serverFindById(id);
+        if (options.source !== 'cache') {
+            try {
+                await off.recordDoc(this.database, this.name, id, (await this.serverFindById(id)) as Document | null);
+            } catch (err) {
+                if (isNotFound(err)) {
+                    await off.recordDoc(this.database, this.name, id, null);
+                } else if (options.source === 'server' || !isNetworkError(err)) {
+                    throw err;
+                } else {
+                    off.online = false;
+                }
+            }
+        }
+        return (await off.getLocal<T>(this.database, this.name, id)).doc;
+    }
+
+    /** @internal Read one document from the server, bypassing the offline cache. */
+    async serverFindById(id: ObjectId): Promise<T | null> {
         const response = await this.grpc.getDocument({
             database: this.database,
             collection: this.name,
@@ -286,7 +364,17 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Insert a single document.
      */
-    async insertOne(doc: Omit<T, '_id'>): Promise<InsertResult> {
+    async insertOne(doc: Omit<T, '_id'> & { _id?: ObjectId }): Promise<InsertResult> {
+        const off = this.offline;
+        if (!off) return this.serverInsertOne(doc);
+        // Client-generated ids make replays safe and let the app use the id at once.
+        const id = (doc as Document)._id ? String((doc as Document)._id) : objectId();
+        await off.enqueue({ database: this.database, collection: this.name, id, op: 'insert', doc: { ...(doc as Document), _id: id } });
+        return { insertedId: id, acknowledged: false };
+    }
+
+    /** @internal Insert on the server, bypassing the offline cache. */
+    async serverInsertOne(doc: Omit<T, '_id'> & { _id?: ObjectId }): Promise<InsertResult> {
         const response = await this.grpc.createDocument({
             database: this.database,
             collection: this.name,
@@ -332,6 +420,14 @@ export class Collection<T extends Record<string, unknown> = Document> {
      * Update a single document by ID.
      */
     async updateById(id: ObjectId, update: UpdateOperatorsType<T>): Promise<UpdateResult> {
+        const off = this.offline;
+        if (!off) return this.serverUpdateById(id, update);
+        await off.enqueue({ database: this.database, collection: this.name, id, op: 'update', update: update as Document });
+        return { matchedCount: 1, modifiedCount: 1, acknowledged: false };
+    }
+
+    /** @internal Update on the server, bypassing the offline cache. */
+    async serverUpdateById(id: ObjectId, update: UpdateOperatorsType<T>): Promise<UpdateResult> {
         const response = await this.grpc.updateDocument({
             database: this.database,
             collection: this.name,
@@ -381,6 +477,14 @@ export class Collection<T extends Record<string, unknown> = Document> {
      * Delete a document by ID.
      */
     async deleteById(id: ObjectId): Promise<DeleteResult> {
+        const off = this.offline;
+        if (!off) return this.serverDeleteById(id);
+        await off.enqueue({ database: this.database, collection: this.name, id, op: 'delete' });
+        return { deletedCount: 1, acknowledged: false };
+    }
+
+    /** @internal Delete on the server, bypassing the offline cache. */
+    async serverDeleteById(id: ObjectId): Promise<DeleteResult> {
         await this.grpc.deleteDocument({
             database: this.database,
             collection: this.name,
@@ -535,6 +639,14 @@ export class Collection<T extends Record<string, unknown> = Document> {
         if (docId.length !== 24 || !/^[a-fA-F0-9]+$/.test(docId)) {
             throw new Error('Invalid document ID: must be 24 character hex string');
         }
+        const off = this.offline;
+        if (off) {
+            yield* this.liveFromCache(off, options.signal, () => this.findById(docId, { source: 'server' }), async (fromCache) => {
+                const { doc, hasPendingWrites } = await off.getLocal<T>(this.database, this.name, docId);
+                return { id: docId, data: doc, exists: doc !== null, metadata: { fromCache, hasPendingWrites } };
+            });
+            return;
+        }
 
         const read = async (): Promise<DocumentSnapshot<T>> => {
             let doc: T | null = null;
@@ -589,6 +701,15 @@ export class Collection<T extends Record<string, unknown> = Document> {
         filter: import('./types').Filter<T>,
         options: Pick<WatchOptions, 'signal' | 'reconnect'> = {},
     ): AsyncGenerator<QuerySnapshot<T>> {
+        const off = this.offline;
+        if (off) {
+            const q = localQuery({ filter });
+            yield* this.liveFromCache(off, options.signal, () => this.find({ filter, source: 'server' }), async (fromCache) => {
+                const { documents, hasPendingWrites } = await off.queryLocal<T>(this.database, this.name, q);
+                return { documents, count: documents.length, metadata: { fromCache, hasPendingWrites } };
+            });
+            return;
+        }
         const state = new Map<string, T>();
         const load = async () => {
             state.clear();
@@ -647,6 +768,81 @@ export class Collection<T extends Record<string, unknown> = Document> {
     }
 
     /**
+     * Drives a live snapshot from the offline cache: emits the cached view at
+     * once, then after the first server read, then whenever the cache changes
+     * (change events from the shared collection watch, or local writes).
+     */
+    private async *liveFromCache<S extends { metadata?: SnapshotMetadata }>(
+        off: OfflineSync,
+        signal: AbortSignal | undefined,
+        readServer: () => Promise<unknown>,
+        build: (fromCache: boolean) => Promise<S>,
+    ): AsyncGenerator<S> {
+        let dirty = false;
+        let resync = false;
+        let wake: (() => void) | null = null;
+        const poke = () => {
+            const w = wake;
+            wake = null;
+            w?.();
+        };
+        const unsubscribe = off.subscribe(this.database, this.name, (needsResync) => {
+            dirty = true;
+            resync ||= needsResync;
+            poke();
+        });
+        const release = this.client.retainWatch(this.database, this.name);
+        signal?.addEventListener('abort', poke, { once: true });
+
+        let fromServer = false;
+        const refresh = async () => {
+            try {
+                await readServer();
+                fromServer = true;
+            } catch (err) {
+                if (!isNetworkError(err)) throw err;
+                fromServer = false;
+            }
+        };
+
+        try {
+            let last = '';
+            const emit = async (): Promise<S | null> => {
+                const snap = await build(!fromServer || !off.online);
+                const key = JSON.stringify(snap, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+                if (key === last) return null;
+                last = key;
+                return snap;
+            };
+
+            const cached = await emit();
+            if (cached) yield cached;
+            dirty = false;
+            await refresh();
+
+            while (!signal?.aborted) {
+                const snap = await emit();
+                if (snap) yield snap;
+                if (!dirty) {
+                    await new Promise<void>((resolve) => {
+                        wake = resolve;
+                    });
+                }
+                if (signal?.aborted) return;
+                dirty = false;
+                if (resync) {
+                    resync = false;
+                    await refresh();
+                }
+            }
+        } finally {
+            unsubscribe();
+            release();
+            signal?.removeEventListener('abort', poke);
+        }
+    }
+
+    /**
      * Simple filter matching for top-level field equality.
      */
     private matchesFilter(doc: T, filter: import('./types').Filter<T>): boolean {
@@ -671,6 +867,14 @@ export class Collection<T extends Record<string, unknown> = Document> {
 /**
  * Represents the current state of a document.
  */
+/** Where a snapshot came from, when offline support is on. */
+export interface SnapshotMetadata {
+    /** True when the data may be stale: the server has not confirmed it yet, or is unreachable. */
+    fromCache: boolean;
+    /** True when the data includes local writes the server has not confirmed. */
+    hasPendingWrites: boolean;
+}
+
 export interface DocumentSnapshot<T = Record<string, unknown>> {
     /** The document's unique identifier. */
     id: string;
@@ -678,6 +882,8 @@ export interface DocumentSnapshot<T = Record<string, unknown>> {
     data: T | null;
     /** Whether the document exists. */
     exists: boolean;
+    /** Set when offline support is on. */
+    metadata?: SnapshotMetadata;
 }
 
 /**
@@ -688,4 +894,6 @@ export interface QuerySnapshot<T = Record<string, unknown>> {
     documents: T[];
     /** Number of documents in the result. */
     count: number;
+    /** Set when offline support is on. */
+    metadata?: SnapshotMetadata;
 }

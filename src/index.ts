@@ -25,6 +25,9 @@ export { MongoRPCClient, Database } from './client';
 export { Collection } from './collection';
 export type { DocumentSnapshot, QuerySnapshot } from './collection';
 export type { WatchOptions, ReconnectOptions } from './watch';
+export type { ReadOptions, SnapshotMetadata } from './collection';
+export { memoryStore, indexedDBStore, type CacheStore } from './offline/store';
+export type { OfflineOptions, PendingWrite, SyncError } from './offline/sync';
 
 // Types
 export * from './types';
