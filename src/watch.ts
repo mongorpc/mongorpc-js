@@ -104,6 +104,10 @@ export async function* resumableStream<E>(
     let resumeAfter = options.resumeAfter;
     let startAfter = options.startAfter;
     let attempts = 0;
+    // Set after OutOfRange. The resync marker waits until the fresh stream has
+    // answered, so a re-read that follows it cannot miss changes made while
+    // the new stream was opening.
+    let pendingResync = false;
 
     try {
         while (!signal.aborted) {
@@ -111,6 +115,10 @@ export async function* resumableStream<E>(
             try {
                 for await (const resp of open({ resumeAfter, startAfter }, signal)) {
                     attempts = 0;
+                    if (pendingResync) {
+                        pendingResync = false;
+                        yield { kind: 'resync' };
+                    }
                     const token = resp.resumeToken && resp.resumeToken.length > 0 ? resp.resumeToken : undefined;
                     if (token) {
                         resumeAfter = token;
@@ -133,11 +141,13 @@ export async function* resumableStream<E>(
             }
 
             if (error instanceof ConnectError && error.code === Code.OutOfRange) {
-                // The resume point left the oplog: start fresh and tell the caller.
+                if (!reconnect) throw error;
+                // The resume point left the oplog: start fresh, and tell the
+                // caller once the new stream is open.
                 resumeAfter = undefined;
                 startAfter = undefined;
                 attempts = 0;
-                yield { kind: 'resync' };
+                pendingResync = true;
                 continue;
             }
             if (error instanceof ConnectError && FATAL_CODES.has(error.code)) throw error;
