@@ -143,11 +143,20 @@ export function matches(doc: Doc, filter: Doc | undefined): boolean {
     return true;
 }
 
+function hasRegExp(v: unknown): boolean {
+    if (v instanceof RegExp) return true;
+    if (Array.isArray(v)) return v.some(hasRegExp);
+    if (isPlainObject(v)) return Object.values(v).some(hasRegExp);
+    return false;
+}
+
 /** Whether every operator in `filter` is one `matches` understands. */
 export function canMatchLocally(filter: unknown): boolean {
     if (filter === undefined) return true;
     if (!isPlainObject(filter)) return false;
     for (const [key, cond] of Object.entries(filter)) {
+        // Regex filters are left to the server (the cache keeps its result).
+        if (hasRegExp(cond)) return false;
         if (LOGICAL_OPS.has(key)) {
             if (!Array.isArray(cond) || !cond.every(canMatchLocally)) return false;
         } else if (key.startsWith('$')) {

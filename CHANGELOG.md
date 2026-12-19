@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- `Date` values are sent as BSON dates instead of ISO strings, so they sort, compare and index as dates and match what the other SDKs write. **Needs server 2.0.1 or later**, which accepts dates; server 2.0.0 rejects them.
+  - Upgrading: fields written by 2.0.0 hold ISO strings, and a `Date` in a filter (`{ createdAt: { $gte: new Date(...) } }`) does not match them. Convert them once, for example in `mongosh`: `db.todos.updateMany({ createdAt: { $type: 'string' } }, [{ $set: { createdAt: { $toDate: '$createdAt' } } }])`, or compare such fields with ISO strings until you do.
+- `RegExp` values are sent as MongoDB regexes (flags `i`, `m`, `s`).
+
+### Fixed
+- **`updateOne` and `deleteOne` with a filter other than `{ _id }` changed or deleted every matching document**, like `updateMany` and `deleteMany`. They now change only the first match, and do nothing when nothing matches. A filter with `_id` and other fields is no longer reduced to the `_id` alone.
+- `find()` ignored `sort` and `skip`. It now runs through `RunQuery`, which applies sort, skip and limit on every server version.
+- Dates read from the server keep their milliseconds. Decimal128 and UUID values are returned as strings, regexes as `RegExp` and geo points as GeoJSON, instead of `null`.
+
 ## [2.0.0] - 2026-12-19
 
 ### Added

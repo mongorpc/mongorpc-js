@@ -16,6 +16,7 @@ export type Value =
     | ObjectId
     | Date
     | Uint8Array
+    | RegExp
     | Value[]
     | { [key: string]: Value };
 

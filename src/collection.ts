@@ -14,8 +14,10 @@ import {
     MapValueSchema,
     ArrayValueSchema,
     ObjectIdSchema,
+    RegexSchema,
 } from './gen/mongorpc/v1/value_pb.js';
-import { type Document as ProtoDocument, DocumentSchema } from './gen/mongorpc/v1/document_pb.js';
+import { timestampFromMs, timestampMs } from '@bufbuild/protobuf/wkt';
+import { type Document as ProtoDocument, DocumentSchema, SortDirection, SortOrderSchema } from './gen/mongorpc/v1/document_pb.js';
 import { type Filter, FilterSchema } from './gen/mongorpc/v1/query_pb.js';
 import { type UpdateSpec, UpdateOperatorsSchema, UpdateSpecSchema } from './gen/mongorpc/v1/write_pb.js';
 
@@ -96,7 +98,8 @@ export function toChangeEvent<T>(event: ProtoChangeEvent, resumeToken?: Uint8Arr
 /**
  * Convert a JS value to proto Value.
  */
-function toProtoValue(jsValue: unknown): Value {
+/** @internal Exported for tests. */
+export function toProtoValue(jsValue: unknown): Value {
     const v = create(ValueSchema);
 
     if (jsValue === null || jsValue === undefined) {
@@ -129,8 +132,15 @@ function toProtoValue(jsValue: unknown): Value {
     }
 
     if (jsValue instanceof Date) {
-        // Use timestamp
-        v.valueType = { case: 'stringValue', value: jsValue.toISOString() };
+        // Stored as a BSON date (needs server 2.0.1 or later).
+        v.valueType = { case: 'timestampValue', value: timestampFromMs(jsValue.getTime()) };
+        return v;
+    }
+
+    if (jsValue instanceof RegExp) {
+        // MongoDB understands the i, m and s flags.
+        const options = [...jsValue.flags].filter((f) => 'ims'.includes(f)).sort().join('');
+        v.valueType = { case: 'regexValue', value: create(RegexSchema, { pattern: jsValue.source, options }) };
         return v;
     }
 
@@ -158,7 +168,8 @@ function toProtoValue(jsValue: unknown): Value {
 /**
  * Convert proto Value to JS value.
  */
-function fromProtoValue(v: Value | undefined): unknown {
+/** @internal Exported for tests. */
+export function fromProtoValue(v: Value | undefined): unknown {
     if (!v || !v.valueType) return null;
 
     const { case: typeName, value } = v.valueType;
@@ -171,7 +182,20 @@ function fromProtoValue(v: Value | undefined): unknown {
         case 'doubleValue': return value;
         case 'stringValue': return value;
         case 'bytesValue': return value;
-        case 'timestampValue': return new Date(Number((value as any).seconds) * 1000);
+        case 'timestampValue': return new Date(timestampMs(value));
+        case 'decimal128Value': return value.value;
+        case 'uuidValue': return value.value;
+        case 'regexValue': {
+            // JavaScript has no extended (x) mode: keep such patterns as strings.
+            if (value.options.includes('x')) return value.pattern;
+            const flags = [...value.options].filter((f) => 'ims'.includes(f)).join('');
+            try {
+                return new RegExp(value.pattern, flags);
+            } catch {
+                return value.pattern; // a pattern JavaScript cannot compile
+            }
+        }
+        case 'geoPointValue': return { type: 'Point', coordinates: [value.longitude, value.latitude] };
         case 'objectIdValue': return (value as ProtoObjectId).hex;
         case 'arrayValue': return (value as ArrayValue).values.map(fromProtoValue);
         case 'mapValue': {
@@ -311,14 +335,27 @@ export class Collection<T extends Record<string, unknown> = Document> {
 
     /** @internal Query the server, bypassing the offline cache. */
     async serverFind(options: FindOptions<T> = {}): Promise<T[]> {
-        const response = await this.grpc.listDocuments({
-            database: this.database,
-            collection: this.name,
-            filter: options.filter ? toProtoFilter(options.filter) : undefined,
-            pageSize: options.limit,
+        // RunQuery applies sort, skip and limit on every server version
+        // (ListDocuments has no skip, and ignored sort before server 2.0.1).
+        const sort = Object.entries(normalizeSort(options.sort) ?? {}).map(([field, dir]) =>
+            create(SortOrderSchema, { field, direction: dir === -1 ? SortDirection.DESCENDING : SortDirection.ASCENDING }));
+        const stream = this.grpc.runQuery({
+            query: {
+                database: this.database,
+                collection: this.name,
+                filter: options.filter ? toProtoFilter(options.filter) : undefined,
+                sort,
+                skip: BigInt(options.skip ?? 0),
+                limit: options.limit ? BigInt(options.limit) : undefined,
+            },
         }, { headers: this.headers });
 
-        return response.documents.map(d => fromProtoDocument(d) as T).filter(Boolean) as T[];
+        const docs: T[] = [];
+        for await (const r of stream) {
+            const doc = fromProtoDocument(r.document);
+            if (doc) docs.push(doc as T);
+        }
+        return docs;
     }
 
     /**
@@ -450,13 +487,23 @@ export class Collection<T extends Record<string, unknown> = Document> {
      * Update a single document.
      */
     async updateOne(filter: import('./types').Filter<T>, update: UpdateOperatorsType<T>, options: WriteOptions = {}): Promise<UpdateResult> {
-        const id = (filter as any)._id;
-        if (id) {
-            return this.updateById(id, update, options);
-        }
-        // For non-ID updates, use updateMany with a limit concept?
-        // Fallback to updateMany for now as we don't have updateOne RPC
-        return this.updateMany(filter, update, options);
+        const id = await this.oneId(filter);
+        if (id === undefined) return { matchedCount: 0, modifiedCount: 0, acknowledged: true };
+        return this.updateById(id, update, options);
+    }
+
+    /**
+     * The id of the one document `filter` selects: the filter's own `_id`
+     * when that is all it has, otherwise the first match (undefined if none).
+     * The lookup and the write are separate calls, so a document changed in
+     * between is still written by id; rules are checked on the write.
+     */
+    private async oneId(filter: import('./types').Filter<T>): Promise<ObjectId | undefined> {
+        const f = (filter ?? {}) as Record<string, unknown>;
+        const keys = Object.keys(f);
+        if (keys.length === 1 && typeof f._id === 'string') return f._id;
+        const [doc] = await this.find({ filter, limit: 1 });
+        return (doc as { _id?: ObjectId } | undefined)?._id;
     }
 
     /**
@@ -507,12 +554,9 @@ export class Collection<T extends Record<string, unknown> = Document> {
      * Delete a single document.
      */
     async deleteOne(filter: import('./types').Filter<T>, options: WriteOptions = {}): Promise<DeleteResult> {
-        const id = (filter as any)._id;
-        if (id) {
-            return this.deleteById(id, options);
-        }
-        // Fallback to deleteMany
-        return this.deleteMany(filter, options);
+        const id = await this.oneId(filter);
+        if (id === undefined) return { deletedCount: 0, acknowledged: true };
+        return this.deleteById(id, options);
     }
 
     /**
@@ -816,7 +860,8 @@ export class Collection<T extends Record<string, unknown> = Document> {
             let last = '';
             const emit = async (): Promise<S | null> => {
                 const snap = await build(!fromServer || !off.online);
-                const key = JSON.stringify(snap, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+                const key = JSON.stringify(snap, (_k, v) =>
+                    typeof v === 'bigint' ? v.toString() : v instanceof RegExp ? `/${v.source}/${v.flags}` : v);
                 if (key === last) return null;
                 last = key;
                 return snap;
