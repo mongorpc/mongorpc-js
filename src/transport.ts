@@ -20,7 +20,11 @@ export interface TransportOptions {
     address?: string;
     /** Full base URL, e.g. `https://api.example.com`. Takes precedence over `address`. */
     baseUrl?: string;
-    /** Use https when building the URL from `address`. */
+    /**
+     * Scheme for a bare `address`. `true` uses https, `false` uses plain
+     * http (credentials travel unencrypted). Left unset, https is used for
+     * every host except loopback (`localhost`, `127.0.0.1`, `[::1]`).
+     */
     secure?: boolean;
     /** Wire protocol for the built-in transport. Defaults to `'connect'`. */
     protocol?: Protocol;
@@ -54,7 +58,40 @@ export function resolveBaseUrl(options: Pick<TransportOptions, 'address' | 'base
     if (/^https?:\/\//.test(options.address)) {
         return options.address.replace(/\/+$/, '');
     }
-    return `${options.secure ? 'https' : 'http'}://${options.address}`;
+    const secure = options.secure ?? !isLoopbackHost(hostOf(options.address));
+    return `${secure ? 'https' : 'http'}://${options.address}`;
+}
+
+/** The host part of `host`, `host:port` or `[ipv6]:port`. */
+function hostOf(address: string): string {
+    const withoutPath = address.split('/')[0];
+    if (withoutPath.startsWith('[')) {
+        const end = withoutPath.indexOf(']');
+        return end > 0 ? withoutPath.slice(1, end) : withoutPath;
+    }
+    const colons = withoutPath.split(':').length - 1;
+    if (colons === 1) {
+        return withoutPath.slice(0, withoutPath.indexOf(':'));
+    }
+    return withoutPath; // bare host, or a bare IPv6 address
+}
+
+/**
+ * Whether `host` names this machine: `localhost`, `*.localhost`,
+ * `127.0.0.0/8` or `::1`.
+ */
+export function isLoopbackHost(host: string): boolean {
+    let h = host.toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+    if (h.endsWith('.')) h = h.slice(0, -1);
+    if (h === 'localhost' || h.endsWith('.localhost')) return true;
+    if (h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+    const parts = h.split('.');
+    return (
+        parts.length === 4 &&
+        parts[0] === '127' &&
+        parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
+    );
 }
 
 /**

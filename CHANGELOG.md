@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- **https by default.** A bare `address` used plain http unless `secure: true` was set, so tokens and admin secrets could cross the network unencrypted. It now uses https for every host except loopback (`localhost`, `127.0.0.0/8`, `[::1]`). `secure: false` is the explicit opt-in to plain http; an explicit `http://` or `https://` URL is used as given. **Behaviour change:** a bare non-loopback `address` served over plain http now needs `secure: false`. README covers private CAs in Node.
+- `isLoopbackHost` is exported.
+
 ### Changed
 - `Date` values are sent as BSON dates instead of ISO strings, so they sort, compare and index as dates and match what the other SDKs write. **Needs server 2.0.1 or later**, which accepts dates; server 2.0.0 rejects them.
   - Upgrading: fields written by 2.0.0 hold ISO strings, and a `Date` in a filter (`{ createdAt: { $gte: new Date(...) } }`) does not match them. Convert them once, for example in `mongosh`: `db.todos.updateMany({ createdAt: { $type: 'string' } }, [{ $set: { createdAt: { $toDate: '$createdAt' } } }])`, or compare such fields with ISO strings until you do.

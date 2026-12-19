@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MongoRPCClient, fromJSON, toJSON } from '../src/index';
-import { resolveBaseUrl } from '../src/transport';
+import { isLoopbackHost, resolveBaseUrl } from '../src/transport';
 
 type Captured = { url: string; headers: Headers; body: string };
 
@@ -18,6 +18,24 @@ describe('resolveBaseUrl', () => {
         expect(resolveBaseUrl({ address: 'api.example.com', secure: true })).toBe('https://api.example.com');
     });
 
+    it('uses https for non-loopback hosts by default', () => {
+        expect(resolveBaseUrl({ address: 'api.example.com' })).toBe('https://api.example.com');
+        expect(resolveBaseUrl({ address: 'api.example.com:8443' })).toBe('https://api.example.com:8443');
+        expect(resolveBaseUrl({ address: '10.0.0.5:50051' })).toBe('https://10.0.0.5:50051');
+        expect(resolveBaseUrl({ address: 'localhost.example.com:1' })).toBe('https://localhost.example.com:1');
+    });
+
+    it('uses http for loopback hosts by default', () => {
+        expect(resolveBaseUrl({ address: '127.0.0.1:50051' })).toBe('http://127.0.0.1:50051');
+        expect(resolveBaseUrl({ address: '[::1]:50051' })).toBe('http://[::1]:50051');
+        expect(resolveBaseUrl({ address: 'app.localhost:3000' })).toBe('http://app.localhost:3000');
+    });
+
+    it('lets secure override the default', () => {
+        expect(resolveBaseUrl({ address: '192.168.1.20:50051', secure: false })).toBe('http://192.168.1.20:50051');
+        expect(resolveBaseUrl({ address: 'localhost:50051', secure: true })).toBe('https://localhost:50051');
+    });
+
     it('prefers baseUrl and trims trailing slashes', () => {
         expect(resolveBaseUrl({ address: 'ignored:1', baseUrl: 'https://edge.example/rpc/' })).toBe('https://edge.example/rpc');
         expect(resolveBaseUrl({ address: 'https://full.example/' })).toBe('https://full.example');
@@ -25,6 +43,20 @@ describe('resolveBaseUrl', () => {
 
     it('requires an address, baseUrl or transport', () => {
         expect(() => resolveBaseUrl({})).toThrow(/address/);
+    });
+});
+
+describe('isLoopbackHost', () => {
+    it('recognises loopback hosts', () => {
+        for (const h of ['localhost', 'LOCALHOST', 'a.localhost', 'localhost.', '127.0.0.1', '127.1.2.3', '::1', '[::1]']) {
+            expect(isLoopbackHost(h), h).toBe(true);
+        }
+    });
+
+    it('rejects other hosts', () => {
+        for (const h of ['example.com', 'localhost.example.com', '10.0.0.1', '0.0.0.0', '::', '127.0.0.1.nip.io', '127.0.0.256']) {
+            expect(isLoopbackHost(h), h).toBe(false);
+        }
     });
 });
 
