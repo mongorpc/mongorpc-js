@@ -27,6 +27,8 @@ export interface PendingWrite {
     doc?: Doc;
     /** The update operators for update. */
     update?: Doc;
+    /** Sent with the write so a replay is applied once. */
+    key?: string;
 }
 
 /**
@@ -48,9 +50,16 @@ export interface OfflineOptions {
 
 /** Sends writes to the server, bypassing the cache. */
 export interface ServerWriter {
-    insert(database: string, collection: string, doc: Doc): Promise<void>;
-    update(database: string, collection: string, id: string, update: Doc): Promise<void>;
-    delete(database: string, collection: string, id: string): Promise<void>;
+    insert(database: string, collection: string, doc: Doc, key: string): Promise<void>;
+    update(database: string, collection: string, id: string, update: Doc, key: string): Promise<void>;
+    delete(database: string, collection: string, id: string, key: string): Promise<void>;
+}
+
+/** A random idempotency key. */
+export function newIdempotencyKey(): string {
+    const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+    if (c?.randomUUID) return c.randomUUID();
+    return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
 }
 
 /** Change events the cache applies; mirrors the SDK's ChangeEvent. */
@@ -314,7 +323,7 @@ export class OfflineSync {
         // Time-based sequence numbers keep order across restarts, and make it
         // unlikely that two tabs sharing one store pick the same key.
         this.seq = Math.max(this.seq + 1, Date.now() * 1000 + Math.floor(Math.random() * 1000));
-        const entry: PendingWrite = { ...write, seq: this.seq };
+        const entry: PendingWrite = { ...write, key: write.key ?? newIdempotencyKey(), seq: this.seq };
         await this.store.write([[this.outboxKey(entry.seq), entry]]);
         this.notify(write.database, write.collection);
         void this.flush();
@@ -374,18 +383,20 @@ export class OfflineSync {
     }
 
     private async send(w: PendingWrite): Promise<void> {
+        // Entries queued before keys existed get one derived from their slot.
+        const key = w.key ?? `outbox-${w.seq}-${w.id}`;
         switch (w.op) {
             case 'insert':
                 try {
-                    await this.writer.insert(w.database, w.collection, { ...w.doc!, _id: w.id });
+                    await this.writer.insert(w.database, w.collection, { ...w.doc!, _id: w.id }, key);
                 } catch (err) {
                     if (!isAlreadyExists(err)) throw err; // a replay of an insert that landed
                 }
                 return;
             case 'update':
-                return this.writer.update(w.database, w.collection, w.id, w.update!);
+                return this.writer.update(w.database, w.collection, w.id, w.update!, key);
             case 'delete':
-                return this.writer.delete(w.database, w.collection, w.id);
+                return this.writer.delete(w.database, w.collection, w.id, key);
         }
     }
 

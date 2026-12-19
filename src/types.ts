@@ -84,6 +84,17 @@ export interface FindOptions<T = Document> {
     skip?: number;
 }
 
+/** Options for a write. */
+export interface WriteOptions {
+    /**
+     * Makes the write safe to retry: the server applies a write with a given
+     * key at most once (per user, for 24 hours by default) and returns the
+     * first result to repeats. Use a new random key per logical write. The
+     * offline outbox sets one on every queued write.
+     */
+    idempotencyKey?: string;
+}
+
 /** Insert result */
 export interface InsertResult {
     insertedId: ObjectId;

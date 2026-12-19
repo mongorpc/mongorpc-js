@@ -30,9 +30,9 @@ export class MongoRPCClient {
         if (options.offline) {
             const coll = (db: string, name: string) => this.db(db).collection(name);
             this.offlineSync = new OfflineSync(options.offline, {
-                insert: async (db, c, doc) => void (await coll(db, c).serverInsertOne(doc)),
-                update: async (db, c, id, update) => void (await coll(db, c).serverUpdateById(id, update)),
-                delete: async (db, c, id) => void (await coll(db, c).serverDeleteById(id)),
+                insert: async (db, c, doc, key) => void (await coll(db, c).serverInsertOne(doc, { idempotencyKey: key })),
+                update: async (db, c, id, update, key) => void (await coll(db, c).serverUpdateById(id, update, { idempotencyKey: key })),
+                delete: async (db, c, id, key) => void (await coll(db, c).serverDeleteById(id, { idempotencyKey: key })),
             }, tokenSubject(options.token));
         }
     }
