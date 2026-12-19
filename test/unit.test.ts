@@ -38,7 +38,8 @@ describe('JSON conversion', () => {
         const back = fromJSON<typeof doc>(json);
         expect(back.when).toBeInstanceOf(Date);
         expect((back.when as Date).toISOString()).toBe('2026-01-05T00:00:00.000Z');
-        expect(Buffer.isBuffer(back.blob)).toBe(true);
+        expect(back.blob).toBeInstanceOf(Uint8Array);
+        expect(new TextDecoder().decode(back.blob as Uint8Array)).toBe('hello');
         expect(back.nested).toEqual({ list: [1, 'two', null] });
     });
 

@@ -23,6 +23,8 @@
 // Core client
 export { MongoRPCClient, Database } from './client';
 export { Collection } from './collection';
+export type { DocumentSnapshot, QuerySnapshot } from './collection';
+export type { WatchOptions, ReconnectOptions } from './watch';
 
 // Types
 export * from './types';

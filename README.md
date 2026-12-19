@@ -146,8 +146,34 @@ await users.updateById('user-id', {
 | `deleteOne/Many(filter)` | Delete |
 | `countDocuments(filter)` | Count |
 | `aggregate(pipeline)` | Aggregation |
-| `watch()` | Change stream |
+| `watch(options?)` | Resumable change stream |
+| `onSnapshot(id)` / `onQuerySnapshot(filter)` | Live document / query results |
 | `query()` | Fluent query builder |
+
+## Real-time updates
+
+`watch()` reconnects on its own after network failures and resumes where it
+left off, so no change is missed. Keep the last resume token to continue
+after a restart:
+
+```typescript
+const ac = new AbortController();
+for await (const change of users.watch({
+  resumeAfter: savedToken,               // optional: continue a previous session
+  onResumeToken: (t) => (savedToken = t), // persist this somewhere durable
+  signal: ac.signal,
+})) {
+  if (change.operationType === 'resync') {
+    // The server could not resume (offline longer than the oplog window).
+    await reloadEverything();
+    continue;
+  }
+  console.log(change.operationType, change.documentKey?._id, change.fullDocument);
+}
+```
+
+A resumed stream can repeat the last change, so apply changes idempotently
+by `documentKey._id`.
 
 ## TypeScript
 

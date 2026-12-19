@@ -31,6 +31,34 @@ import type {
 } from './types';
 import type { MongoRPCClient } from './client';
 import { QueryBuilder } from './query';
+import { resumableStream, type OpenStream, type WatchOptions } from './watch';
+import { ChangeEventType, type ChangeEvent as ProtoChangeEvent } from './gen/mongorpc/v1/mongorpc_pb.js';
+import type { ChangeEvent } from './types';
+
+const OPERATION_TYPES: Record<number, ChangeEvent['operationType']> = {
+    [ChangeEventType.INSERT]: 'insert',
+    [ChangeEventType.UPDATE]: 'update',
+    [ChangeEventType.REPLACE]: 'replace',
+    [ChangeEventType.DELETE]: 'delete',
+    [ChangeEventType.DROP]: 'drop',
+    [ChangeEventType.INVALIDATE]: 'invalidate',
+};
+
+/**
+ * Convert a proto ChangeEvent to the SDK's ChangeEvent.
+ */
+export function toChangeEvent<T>(event: ProtoChangeEvent, resumeToken?: Uint8Array): ChangeEvent<T> {
+    const out: ChangeEvent<T> = {
+        operationType: OPERATION_TYPES[event.operationType] ?? 'unknown',
+    };
+    if (event.fullDocument) out.fullDocument = fromProtoDocument(event.fullDocument) as T;
+    if (event.documentKey?.hex) out.documentKey = { _id: event.documentKey.hex };
+    if (event.clusterTime) {
+        out.clusterTime = { seconds: Number(event.clusterTime.seconds), increment: event.clusterTime.nanos };
+    }
+    if (resumeToken && resumeToken.length > 0) out.resumeToken = resumeToken;
+    return out;
+}
 
 /**
  * Convert a JS value to proto Value.
@@ -460,185 +488,161 @@ export class Collection<T extends Record<string, unknown> = Document> {
     }
 
     /**
-     * Watch for changes (change stream).
+     * Watch the collection for changes.
+     *
+     * The stream is resumable: it reconnects with backoff after network
+     * failures and continues from the last resume token, so no change is
+     * missed. If the server can no longer resume (the token left the oplog),
+     * it yields a `{ operationType: 'resync' }` event: re-read your data,
+     * then keep consuming. Pass `resumeAfter` (from an event's `resumeToken`
+     * or `onResumeToken`) to continue a stream from a previous session.
+     *
+     * A resumed stream can repeat the last change, so apply events
+     * idempotently by `documentKey`.
      */
-    async *watch(): AsyncGenerator<{ operationType: string; document?: T }> {
-        for await (const response of this.grpc.watch({
-            database: this.database,
-            collection: this.name,
-        }, { headers: this.headers })) {
-            yield {
-                operationType: response.event?.operationType?.toString() || 'unknown',
-                document: response.event?.fullDocument
-                    ? fromProtoDocument(response.event.fullDocument) as T
-                    : undefined,
-            };
+    async *watch(options: WatchOptions = {}): AsyncGenerator<ChangeEvent<T>> {
+        const open: OpenStream<ProtoChangeEvent> = (start, signal) =>
+            this.grpc.watch({
+                database: this.database,
+                collection: this.name,
+                options: {
+                    resumeAfter: start.resumeAfter ?? new Uint8Array(),
+                    startAfter: start.startAfter ?? new Uint8Array(),
+                },
+            }, { headers: this.headers, signal });
+
+        const isInvalidate = (e: ProtoChangeEvent) => e.operationType === ChangeEventType.INVALIDATE;
+        for await (const item of resumableStream(open, options, isInvalidate)) {
+            if (item.kind === 'resync') {
+                yield { operationType: 'resync' };
+                continue;
+            }
+            yield toChangeEvent<T>(item.event, item.resumeToken);
         }
     }
 
     /**
      * Stream real-time updates for a specific document.
-     * 
+     *
      * First yields the current state of the document, then yields updates
-     * whenever the document is modified, replaced, or deleted.
-     * 
+     * whenever the document is modified, replaced, or deleted. Survives
+     * disconnects; after a resync it re-reads the document.
+     *
      * @param docId The 24-character hex ObjectId of the document.
-     * @returns An async generator of DocumentSnapshot values.
-     * 
-     * @example
-     * ```typescript
-     * for await (const snapshot of collection.onSnapshot('docId')) {
-     *     if (snapshot.exists) {
-     *         console.log('Document:', snapshot.data);
-     *     } else {
-     *         console.log('Document does not exist');
-     *     }
-     * }
-     * ```
+     * @param options Optional abort signal and reconnect settings.
      */
-    async *onSnapshot(docId: string): AsyncGenerator<DocumentSnapshot<T>> {
-        // Validate docId (24 character hex string)
+    async *onSnapshot(docId: string, options: Pick<WatchOptions, 'signal' | 'reconnect'> = {}): AsyncGenerator<DocumentSnapshot<T>> {
         if (docId.length !== 24 || !/^[a-fA-F0-9]+$/.test(docId)) {
             throw new Error('Invalid document ID: must be 24 character hex string');
         }
 
-        // Fetch initial state
-        let initialDoc: T | null = null;
-        try {
-            initialDoc = await this.findById(docId);
-        } catch {
-            // Document not found or error
-            initialDoc = null;
-        }
-
-        // Emit initial state
-        yield {
-            id: docId,
-            data: initialDoc,
-            exists: initialDoc !== null,
+        const read = async (): Promise<DocumentSnapshot<T>> => {
+            let doc: T | null = null;
+            try {
+                doc = await this.findById(docId);
+            } catch {
+                doc = null;
+            }
+            return { id: docId, data: doc, exists: doc !== null };
         };
 
-        // Start watching with document ID filter
-        // Note: The watch method doesn't support pipeline filters directly,
-        // so we watch all and filter client-side for this document
-        for await (const event of this.watch()) {
-            // Extract document key from the event if available
-            const eventDocId = (event.document as any)?._id;
+        // Open the stream before the first read so no change slips between them.
+        const stream = this.watch(options);
+        const first = stream.next();
+        yield await read();
 
-            // Only process events for our document
-            if (eventDocId === docId) {
-                switch (event.operationType) {
-                    case 'insert':
-                    case 'update':
-                    case 'replace':
-                        yield {
-                            id: docId,
-                            data: event.document ?? null,
-                            exists: event.document !== undefined,
-                        };
-                        break;
-                    case 'delete':
-                        yield {
-                            id: docId,
-                            data: null,
-                            exists: false,
-                        };
-                        break;
-                    case 'invalidate':
-                        yield {
-                            id: docId,
-                            data: null,
-                            exists: false,
-                        };
-                        return; // Stream ends on invalidate
-                    default:
-                        // Ignore unknown event types
-                        break;
-                }
+        let pending: Promise<IteratorResult<ChangeEvent<T>>> | null = first;
+        while (pending) {
+            const { value: event, done } = await pending;
+            if (done) return;
+            pending = stream.next();
+
+            if (event.operationType === 'resync') {
+                yield await read();
+                continue;
+            }
+            if (event.documentKey?._id !== docId) continue;
+
+            switch (event.operationType) {
+                case 'insert':
+                case 'update':
+                case 'replace':
+                    yield { id: docId, data: event.fullDocument ?? null, exists: event.fullDocument !== undefined };
+                    break;
+                case 'delete':
+                    yield { id: docId, data: null, exists: false };
+                    break;
             }
         }
     }
 
     /**
      * Stream real-time updates for a filtered query.
-     * 
+     *
      * First yields the initial matching documents, then yields updates
-     * whenever documents enter or leave the result set.
-     * 
-     * Note: Uses broad watch with client-side filtering for accuracy.
-     * 
-     * @param filter The filter to match documents against.
-     * @returns An async generator of QuerySnapshot values.
-     * 
-     * @example
-     * ```typescript
-     * for await (const snapshot of collection.onQuerySnapshot({ status: 'active' })) {
-     *     console.log('Count:', snapshot.count);
-     *     console.log('Documents:', snapshot.documents);
-     * }
-     * ```
+     * whenever documents enter, change in or leave the result set. Survives
+     * disconnects; after a resync it re-runs the query.
+     *
+     * Note: watches the whole collection and filters on the client.
      */
-    async *onQuerySnapshot(filter: import('./types').Filter<T>): AsyncGenerator<QuerySnapshot<T>> {
-        // Local state: map of ID -> Document
+    async *onQuerySnapshot(
+        filter: import('./types').Filter<T>,
+        options: Pick<WatchOptions, 'signal' | 'reconnect'> = {},
+    ): AsyncGenerator<QuerySnapshot<T>> {
         const state = new Map<string, T>();
-
-        // Fetch initial documents
-        const initialDocs = await this.find({ filter });
-        for (const doc of initialDocs) {
-            const id = (doc as any)._id as string;
-            if (id) {
-                state.set(id, doc);
+        const load = async () => {
+            state.clear();
+            for (const doc of await this.find({ filter })) {
+                const id = (doc as any)._id as string;
+                if (id) state.set(id, doc);
             }
-        }
-
-        // Emit initial state
-        yield {
-            documents: Array.from(state.values()),
-            count: state.size,
         };
+        const snapshot = (): QuerySnapshot<T> => ({ documents: Array.from(state.values()), count: state.size });
 
-        // Watch entire collection (broad watch)
-        for await (const event of this.watch()) {
-            const opType = event.operationType;
-            const fullDoc = event.document;
-            const docId = (fullDoc as any)?._id as string | undefined;
+        const stream = this.watch(options);
+        let pending: Promise<IteratorResult<ChangeEvent<T>>> | null = stream.next();
+        await load();
+        yield snapshot();
 
+        while (pending) {
+            const { value: event, done } = await pending;
+            if (done) return;
+            pending = stream.next();
+
+            if (event.operationType === 'resync') {
+                await load();
+                yield snapshot();
+                continue;
+            }
+
+            const docId = event.documentKey?._id;
             if (!docId) continue;
+            let changed = false;
 
-            let stateChanged = false;
-
-            switch (opType) {
+            switch (event.operationType) {
                 case 'insert':
                 case 'update':
-                case 'replace':
-                    if (fullDoc && this.matchesFilter(fullDoc, filter)) {
-                        state.set(docId, fullDoc);
-                        stateChanged = true;
-                    } else if (state.has(docId)) {
-                        state.delete(docId);
-                        stateChanged = true;
+                case 'replace': {
+                    const doc = event.fullDocument;
+                    if (doc && this.matchesFilter(doc, filter)) {
+                        state.set(docId, doc);
+                        changed = true;
+                    } else if (state.delete(docId)) {
+                        changed = true;
                     }
                     break;
+                }
                 case 'delete':
-                    if (state.has(docId)) {
-                        state.delete(docId);
-                        stateChanged = true;
-                    }
+                    changed = state.delete(docId);
                     break;
+                case 'drop':
                 case 'invalidate':
+                    changed = state.size > 0;
                     state.clear();
-                    stateChanged = true;
-                    break;
-                default:
                     break;
             }
 
-            if (stateChanged) {
-                yield {
-                    documents: Array.from(state.values()),
-                    count: state.size,
-                };
-            }
+            if (changed) yield snapshot();
         }
     }
 

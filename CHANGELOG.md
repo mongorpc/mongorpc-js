@@ -8,12 +8,19 @@ All notable changes to this project will be documented in this file.
 - **Browser and edge support**: the client now uses Connect-ES v2 with `@connectrpc/connect-web`, so it runs on `fetch` in browsers, Node 18+, Deno, Bun, Cloudflare Workers and Vercel Edge.
 - New client options: `baseUrl`, `protocol` (`'connect'` or `'grpc-web'`), `useBinaryFormat`, `fetch`, `interceptors`, and `transport` to bring your own (for example gRPC over HTTP/2 from `@connectrpc/connect-node`).
 - `Uint8Array` values are sent as `bytesValue`.
+- **Resumable `watch()`**: reconnects with backoff after network failures and resumes from the last resume token (including server heartbeats), so no change is missed. Yields `{ operationType: 'resync' }` when the server can no longer resume. New options `resumeAfter`, `startAfter`, `signal`, `reconnect` and `onResumeToken`; events carry `documentKey`, `clusterTime` and `resumeToken`. Needs server v2.0 for heartbeats; works with older servers without them.
+- `onSnapshot` and `onQuerySnapshot` survive disconnects, re-read after a resync, and accept `{ signal, reconnect }`.
 
 ### Changed
 - **Requires MongoRPC server v1.1+** by default (Connect protocol). To keep using a v1.0 server from Node, pass `transport: createGrpcTransport(...)`.
 - Runtime dependencies are now declared in `dependencies` instead of being bundled; the build dropped from about 1.2 MB to 74 KB.
 - Binary values use `Uint8Array` instead of Node's `Buffer` (Buffers still work, since they are Uint8Arrays).
+- `watch()` yields `ChangeEvent` objects (`operationType` as a string such as `'insert'`, `fullDocument`, `documentKey`) instead of `{ operationType, document }`, whose `operationType` was a number.
 - `grpcClient` is now typed as Connect-ES v2 `Client<typeof MongoRPC>`; generated code moved to protobuf-es v2 (`*_pb.ts` only).
+
+### Fixed
+- `onSnapshot` and `onQuerySnapshot` never reacted to changes, because event types arrived as numbers and deletes have no `fullDocument` to take the id from.
+- Unit test expected a Node `Buffer` from `fromJSON`, which now returns a `Uint8Array`.
 
 ## [1.0.0] - 2026-01-05
 

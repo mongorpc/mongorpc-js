@@ -111,11 +111,20 @@ export interface DeleteResult {
     acknowledged: boolean;
 }
 
-/** Change event */
+/**
+ * Change event from `Collection.watch()`.
+ *
+ * `resync` is not a database change: it means the server could no longer
+ * resume the stream, so changes may have been missed. Re-read your data.
+ */
 export interface ChangeEvent<T = Document> {
-    operationType: 'insert' | 'update' | 'replace' | 'delete' | 'invalidate' | 'drop';
+    operationType: 'insert' | 'update' | 'replace' | 'delete' | 'invalidate' | 'drop' | 'resync' | 'unknown';
     fullDocument?: T;
     documentKey?: { _id: ObjectId };
+    /** Oplog time of the change: seconds plus the oplog increment. */
+    clusterTime?: { seconds: number; increment: number };
+    /** Pass as `resumeAfter` to continue watching after this change. */
+    resumeToken?: Uint8Array;
     updateDescription?: {
         updatedFields: Partial<T>;
         removedFields: (keyof T)[];
