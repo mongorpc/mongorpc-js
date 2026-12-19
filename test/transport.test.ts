@@ -29,6 +29,19 @@ describe('resolveBaseUrl', () => {
         expect(resolveBaseUrl({ address: '127.0.0.1:50051' })).toBe('http://127.0.0.1:50051');
         expect(resolveBaseUrl({ address: '[::1]:50051' })).toBe('http://[::1]:50051');
         expect(resolveBaseUrl({ address: 'app.localhost:3000' })).toBe('http://app.localhost:3000');
+        expect(resolveBaseUrl({ address: '127.1:50051' })).toBe('http://127.1:50051');
+        expect(resolveBaseUrl({ address: '[0:0::1]:50051' })).toBe('http://[0:0::1]:50051');
+    });
+
+    it('classifies the real hostname, not query or userinfo text', () => {
+        expect(resolveBaseUrl({ address: 'api.example.com?x=.localhost' })).toMatch(/^https:/);
+        expect(resolveBaseUrl({ address: 'api.example.com/x.localhost' })).toMatch(/^https:/);
+        expect(resolveBaseUrl({ address: 'localhost@api.example.com:1' })).toMatch(/^https:/);
+    });
+
+    it('keeps explicit schemes in any case', () => {
+        expect(resolveBaseUrl({ address: 'HTTP://host:1' })).toBe('HTTP://host:1');
+        expect(resolveBaseUrl({ address: 'Https://host:1/' })).toBe('Https://host:1');
     });
 
     it('lets secure override the default', () => {

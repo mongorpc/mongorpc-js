@@ -55,25 +55,25 @@ export function resolveBaseUrl(options: Pick<TransportOptions, 'address' | 'base
     if (!options.address) {
         throw new Error('MongoRPC: set `address`, `baseUrl` or `transport`');
     }
-    if (/^https?:\/\//.test(options.address)) {
+    if (/^https?:\/\//i.test(options.address)) {
         return options.address.replace(/\/+$/, '');
     }
-    const secure = options.secure ?? !isLoopbackHost(hostOf(options.address));
+    const host = hostOf(options.address);
+    const secure = options.secure ?? !(host !== undefined && isLoopbackHost(host));
     return `${secure ? 'https' : 'http'}://${options.address}`;
 }
 
-/** The host part of `host`, `host:port` or `[ipv6]:port`. */
-function hostOf(address: string): string {
-    const withoutPath = address.split('/')[0];
-    if (withoutPath.startsWith('[')) {
-        const end = withoutPath.indexOf(']');
-        return end > 0 ? withoutPath.slice(1, end) : withoutPath;
+/**
+ * The hostname `address` resolves to, as the URL parser sees it: lowercased,
+ * with query, path and userinfo removed and IP addresses normalised
+ * (`127.1` -> `127.0.0.1`, `[0:0::1]` -> `[::1]`). Undefined if unparsable.
+ */
+function hostOf(address: string): string | undefined {
+    try {
+        return new URL(`http://${address}`).hostname;
+    } catch {
+        return undefined;
     }
-    const colons = withoutPath.split(':').length - 1;
-    if (colons === 1) {
-        return withoutPath.slice(0, withoutPath.indexOf(':'));
-    }
-    return withoutPath; // bare host, or a bare IPv6 address
 }
 
 /**
