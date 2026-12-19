@@ -85,3 +85,11 @@ export {
     type CollectionInfo,
     type CollectionOptions,
 } from './admin';
+
+// Transports (Connect over fetch by default; gRPC-Web or your own transport)
+export {
+    createTransport,
+    resolveBaseUrl,
+    type Protocol,
+    type TransportOptions,
+} from './transport';

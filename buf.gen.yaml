@@ -1,14 +1,13 @@
 version: v2
 plugins:
-  # Generate TypeScript message types
+  # Generate TypeScript messages and service descriptors (protobuf-es v2).
+  # Connect clients are created from the service descriptors at runtime, so
+  # no separate protoc-gen-connect-es step is needed.
   - local: protoc-gen-es
     out: src/gen
-    opt: target=ts
-
-  # Generate gRPC-Web client
-  - local: protoc-gen-connect-es
-    out: src/gen
-    opt: target=ts
+    opt:
+      - target=ts
+      - import_extension=js
 
 inputs:
   - directory: proto

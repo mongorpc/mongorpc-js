@@ -2,12 +2,22 @@
  * Collection operations using generated gRPC client.
  */
 
-import type { PromiseClient } from '@connectrpc/connect';
-import type { MongoRPC } from './gen/mongorpc/v1/mongorpc_connect.js';
-import { Value, MapValue, ArrayValue, ObjectId as ProtoObjectId } from './gen/mongorpc/v1/value_pb.js';
-import { Document as ProtoDocument } from './gen/mongorpc/v1/document_pb.js';
-import { Filter } from './gen/mongorpc/v1/query_pb.js'; // Import Filter
-import { UpdateSpec, UpdateOperators } from './gen/mongorpc/v1/write_pb.js'; // Import UpdateSpec/Operators
+import { create } from '@bufbuild/protobuf';
+import type { Client } from '@connectrpc/connect';
+import type { MongoRPC } from './gen/mongorpc/v1/mongorpc_pb.js';
+import {
+    type Value,
+    type MapValue,
+    type ArrayValue,
+    type ObjectId as ProtoObjectId,
+    ValueSchema,
+    MapValueSchema,
+    ArrayValueSchema,
+    ObjectIdSchema,
+} from './gen/mongorpc/v1/value_pb.js';
+import { type Document as ProtoDocument, DocumentSchema } from './gen/mongorpc/v1/document_pb.js';
+import { type Filter, FilterSchema } from './gen/mongorpc/v1/query_pb.js';
+import { type UpdateSpec, UpdateOperatorsSchema, UpdateSpecSchema } from './gen/mongorpc/v1/write_pb.js';
 
 import type {
     Document,
@@ -26,7 +36,7 @@ import { QueryBuilder } from './query';
  * Convert a JS value to proto Value.
  */
 function toProtoValue(jsValue: unknown): Value {
-    const v = new Value();
+    const v = create(ValueSchema);
 
     if (jsValue === null || jsValue === undefined) {
         v.valueType = { case: 'nullValue', value: 0 };
@@ -52,6 +62,11 @@ function toProtoValue(jsValue: unknown): Value {
         return v;
     }
 
+    if (jsValue instanceof Uint8Array) {
+        v.valueType = { case: 'bytesValue', value: jsValue };
+        return v;
+    }
+
     if (jsValue instanceof Date) {
         // Use timestamp
         v.valueType = { case: 'stringValue', value: jsValue.toISOString() };
@@ -61,7 +76,7 @@ function toProtoValue(jsValue: unknown): Value {
     if (Array.isArray(jsValue)) {
         v.valueType = {
             case: 'arrayValue',
-            value: new ArrayValue({ values: jsValue.map(toProtoValue) })
+            value: create(ArrayValueSchema, { values: jsValue.map(toProtoValue) })
         };
         return v;
     }
@@ -71,7 +86,7 @@ function toProtoValue(jsValue: unknown): Value {
         for (const [k, val] of Object.entries(jsValue as Record<string, unknown>)) {
             fields[k] = toProtoValue(val);
         }
-        v.valueType = { case: 'mapValue', value: new MapValue({ fields }) };
+        v.valueType = { case: 'mapValue', value: create(MapValueSchema, { fields }) };
         return v;
     }
 
@@ -132,7 +147,7 @@ function toProtoDocument(doc: Document): ProtoDocument {
             fields[k] = toProtoValue(v);
         }
     }
-    return new ProtoDocument({ fields });
+    return create(DocumentSchema, { fields });
 }
 
 /**
@@ -143,10 +158,10 @@ function toProtoFilter(filter: any): Filter {
     for (const [k, v] of Object.entries(filter)) {
         fields[k] = toProtoValue(v);
     }
-    return new Filter({
+    return create(FilterSchema, {
         filterType: {
             case: 'raw',
-            value: new MapValue({ fields })
+            value: create(MapValueSchema, { fields })
         }
     });
 }
@@ -155,7 +170,7 @@ function toProtoFilter(filter: any): Filter {
  * Convert JS update operators to proto UpdateSpec.
  */
 function toProtoUpdate(update: any): UpdateSpec {
-    const ops = new UpdateOperators();
+    const ops = create(UpdateOperatorsSchema);
 
     if (update.$set) {
         const setMap: Record<string, Value> = {};
@@ -179,7 +194,7 @@ function toProtoUpdate(update: any): UpdateSpec {
         ops.inc = incMap;
     }
 
-    return new UpdateSpec({
+    return create(UpdateSpecSchema, {
         updateType: {
             case: 'operators',
             value: ops
@@ -197,7 +212,7 @@ export class Collection<T extends Record<string, unknown> = Document> {
         readonly name: string
     ) { }
 
-    private get grpc(): PromiseClient<typeof MongoRPC> {
+    private get grpc(): Client<typeof MongoRPC> {
         return this.client.grpcClient;
     }
 
@@ -234,7 +249,7 @@ export class Collection<T extends Record<string, unknown> = Document> {
         const response = await this.grpc.getDocument({
             database: this.database,
             collection: this.name,
-            id: new ProtoObjectId({ hex: id }),
+            id: create(ObjectIdSchema, { hex: id }),
         }, { headers: this.headers });
 
         return fromProtoDocument(response.document) as T | null;
@@ -292,7 +307,7 @@ export class Collection<T extends Record<string, unknown> = Document> {
         const response = await this.grpc.updateDocument({
             database: this.database,
             collection: this.name,
-            id: new ProtoObjectId({ hex: id }),
+            id: create(ObjectIdSchema, { hex: id }),
             update: toProtoUpdate(update),
         }, { headers: this.headers });
 
@@ -341,7 +356,7 @@ export class Collection<T extends Record<string, unknown> = Document> {
         await this.grpc.deleteDocument({
             database: this.database,
             collection: this.name,
-            id: new ProtoObjectId({ hex: id }),
+            id: create(ObjectIdSchema, { hex: id }),
         }, { headers: this.headers });
 
         return {

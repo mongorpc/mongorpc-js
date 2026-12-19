@@ -48,8 +48,8 @@ function valueToJSON(value: Value | undefined): unknown {
         return { $date: value.toISOString() };
     }
 
-    if (value instanceof Buffer) {
-        return { $binary: value.toString('base64') };
+    if (value instanceof Uint8Array) {
+        return { $binary: bytesToBase64(value) };
     }
 
     if (Array.isArray(value)) {
@@ -101,7 +101,7 @@ function valueFromJSON(value: unknown): Value {
         }
 
         if ('$binary' in obj && typeof obj.$binary === 'string') {
-            return Buffer.from(obj.$binary, 'base64');
+            return base64ToBytes(obj.$binary);
         }
 
         // Regular object
@@ -127,4 +127,28 @@ export function cloneDocument<T extends Document>(doc: T): T {
  */
 export function mergeDocuments<T extends Document>(...docs: Partial<T>[]): T {
     return Object.assign({}, ...docs) as T;
+}
+
+/**
+ * Encode bytes as base64 without Node's Buffer, so this works in browsers
+ * and edge runtimes. Node Buffers are Uint8Arrays and work too.
+ */
+function bytesToBase64(bytes: Uint8Array): string {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+}
+
+/**
+ * Decode base64 into bytes without Node's Buffer.
+ */
+function base64ToBytes(b64: string): Uint8Array {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
 }

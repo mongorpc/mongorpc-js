@@ -9,6 +9,8 @@ export default defineConfig({
     clean: true,
     minify: false,
     treeshake: true,
-    target: 'node18',
+    // es2022 runs in modern browsers, Node 18+, Deno, Bun and edge runtimes.
+    target: 'es2022',
+    platform: 'neutral',
     outDir: 'dist',
 });
