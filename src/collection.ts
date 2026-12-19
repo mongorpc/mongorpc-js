@@ -17,7 +17,7 @@ import {
     RegexSchema,
 } from './gen/mongorpc/v1/value_pb.js';
 import { timestampFromMs, timestampMs } from '@bufbuild/protobuf/wkt';
-import { type Document as ProtoDocument, DocumentSchema } from './gen/mongorpc/v1/document_pb.js';
+import { type Document as ProtoDocument, DocumentSchema, SortDirection, SortOrderSchema } from './gen/mongorpc/v1/document_pb.js';
 import { type Filter, FilterSchema } from './gen/mongorpc/v1/query_pb.js';
 import { type UpdateSpec, UpdateOperatorsSchema, UpdateSpecSchema } from './gen/mongorpc/v1/write_pb.js';
 
@@ -335,14 +335,27 @@ export class Collection<T extends Record<string, unknown> = Document> {
 
     /** @internal Query the server, bypassing the offline cache. */
     async serverFind(options: FindOptions<T> = {}): Promise<T[]> {
-        const response = await this.grpc.listDocuments({
-            database: this.database,
-            collection: this.name,
-            filter: options.filter ? toProtoFilter(options.filter) : undefined,
-            pageSize: options.limit,
+        // RunQuery applies sort, skip and limit on every server version
+        // (ListDocuments has no skip, and ignored sort before server 2.0.1).
+        const sort = Object.entries(normalizeSort(options.sort) ?? {}).map(([field, dir]) =>
+            create(SortOrderSchema, { field, direction: dir === -1 ? SortDirection.DESCENDING : SortDirection.ASCENDING }));
+        const stream = this.grpc.runQuery({
+            query: {
+                database: this.database,
+                collection: this.name,
+                filter: options.filter ? toProtoFilter(options.filter) : undefined,
+                sort,
+                skip: BigInt(options.skip ?? 0),
+                limit: options.limit ? BigInt(options.limit) : undefined,
+            },
         }, { headers: this.headers });
 
-        return response.documents.map(d => fromProtoDocument(d) as T).filter(Boolean) as T[];
+        const docs: T[] = [];
+        for await (const r of stream) {
+            const doc = fromProtoDocument(r.document);
+            if (doc) docs.push(doc as T);
+        }
+        return docs;
     }
 
     /**
@@ -474,13 +487,23 @@ export class Collection<T extends Record<string, unknown> = Document> {
      * Update a single document.
      */
     async updateOne(filter: import('./types').Filter<T>, update: UpdateOperatorsType<T>, options: WriteOptions = {}): Promise<UpdateResult> {
-        const id = (filter as any)._id;
-        if (id) {
-            return this.updateById(id, update, options);
-        }
-        // For non-ID updates, use updateMany with a limit concept?
-        // Fallback to updateMany for now as we don't have updateOne RPC
-        return this.updateMany(filter, update, options);
+        const id = await this.oneId(filter);
+        if (id === undefined) return { matchedCount: 0, modifiedCount: 0, acknowledged: true };
+        return this.updateById(id, update, options);
+    }
+
+    /**
+     * The id of the one document `filter` selects: the filter's own `_id`
+     * when that is all it has, otherwise the first match (undefined if none).
+     * The lookup and the write are separate calls, so a document changed in
+     * between is still written by id; rules are checked on the write.
+     */
+    private async oneId(filter: import('./types').Filter<T>): Promise<ObjectId | undefined> {
+        const f = (filter ?? {}) as Record<string, unknown>;
+        const keys = Object.keys(f);
+        if (keys.length === 1 && typeof f._id === 'string') return f._id;
+        const [doc] = await this.find({ filter, limit: 1 });
+        return (doc as { _id?: ObjectId } | undefined)?._id;
     }
 
     /**
@@ -531,12 +554,9 @@ export class Collection<T extends Record<string, unknown> = Document> {
      * Delete a single document.
      */
     async deleteOne(filter: import('./types').Filter<T>, options: WriteOptions = {}): Promise<DeleteResult> {
-        const id = (filter as any)._id;
-        if (id) {
-            return this.deleteById(id, options);
-        }
-        // Fallback to deleteMany
-        return this.deleteMany(filter, options);
+        const id = await this.oneId(filter);
+        if (id === undefined) return { deletedCount: 0, acknowledged: true };
+        return this.deleteById(id, options);
     }
 
     /**

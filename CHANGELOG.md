@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 - `RegExp` values are sent as MongoDB regexes (flags `i`, `m`, `s`).
 
 ### Fixed
+- **`updateOne` and `deleteOne` with a filter other than `{ _id }` changed or deleted every matching document**, like `updateMany` and `deleteMany`. They now change only the first match, and do nothing when nothing matches. A filter with `_id` and other fields is no longer reduced to the `_id` alone.
+- `find()` ignored `sort` and `skip`. It now runs through `RunQuery`, which applies sort, skip and limit on every server version.
 - Dates read from the server keep their milliseconds. Decimal128 and UUID values are returned as strings, regexes as `RegExp` and geo points as GeoJSON, instead of `null`.
 
 ## [2.0.0] - 2026-12-19
