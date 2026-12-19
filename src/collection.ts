@@ -24,6 +24,7 @@ import type {
     FindOptions,
     UpdateOperators as UpdateOperatorsType,
     InsertResult,
+    WriteOptions,
     InsertManyResult,
     UpdateResult,
     DeleteResult,
@@ -364,21 +365,22 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Insert a single document.
      */
-    async insertOne(doc: Omit<T, '_id'> & { _id?: ObjectId }): Promise<InsertResult> {
+    async insertOne(doc: Omit<T, '_id'> & { _id?: ObjectId }, options: WriteOptions = {}): Promise<InsertResult> {
         const off = this.offline;
-        if (!off) return this.serverInsertOne(doc);
+        if (!off) return this.serverInsertOne(doc, options);
         // Client-generated ids make replays safe and let the app use the id at once.
         const id = (doc as Document)._id ? String((doc as Document)._id) : objectId();
-        await off.enqueue({ database: this.database, collection: this.name, id, op: 'insert', doc: { ...(doc as Document), _id: id } });
+        await off.enqueue({ database: this.database, collection: this.name, id, op: 'insert', doc: { ...(doc as Document), _id: id }, key: options.idempotencyKey });
         return { insertedId: id, acknowledged: false };
     }
 
     /** @internal Insert on the server, bypassing the offline cache. */
-    async serverInsertOne(doc: Omit<T, '_id'> & { _id?: ObjectId }): Promise<InsertResult> {
+    async serverInsertOne(doc: Omit<T, '_id'> & { _id?: ObjectId }, options: WriteOptions = {}): Promise<InsertResult> {
         const response = await this.grpc.createDocument({
             database: this.database,
             collection: this.name,
             document: toProtoDocument(doc as Document),
+            idempotencyKey: options.idempotencyKey ?? '',
         }, { headers: this.headers });
 
         // Extract _id from the returned document
@@ -394,11 +396,12 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Insert multiple documents.
      */
-    async insertMany(docs: Omit<T, '_id'>[]): Promise<InsertManyResult> {
+    async insertMany(docs: Omit<T, '_id'>[], options: WriteOptions = {}): Promise<InsertManyResult> {
         const response = await this.grpc.insertMany({
             database: this.database,
             collection: this.name,
             documents: docs.map(d => toProtoDocument(d as Document)),
+            idempotencyKey: options.idempotencyKey ?? '',
         }, { headers: this.headers });
 
         // Extract IDs from write result or returned info
@@ -419,20 +422,21 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Update a single document by ID.
      */
-    async updateById(id: ObjectId, update: UpdateOperatorsType<T>): Promise<UpdateResult> {
+    async updateById(id: ObjectId, update: UpdateOperatorsType<T>, options: WriteOptions = {}): Promise<UpdateResult> {
         const off = this.offline;
-        if (!off) return this.serverUpdateById(id, update);
-        await off.enqueue({ database: this.database, collection: this.name, id, op: 'update', update: update as Document });
+        if (!off) return this.serverUpdateById(id, update, options);
+        await off.enqueue({ database: this.database, collection: this.name, id, op: 'update', update: update as Document, key: options.idempotencyKey });
         return { matchedCount: 1, modifiedCount: 1, acknowledged: false };
     }
 
     /** @internal Update on the server, bypassing the offline cache. */
-    async serverUpdateById(id: ObjectId, update: UpdateOperatorsType<T>): Promise<UpdateResult> {
+    async serverUpdateById(id: ObjectId, update: UpdateOperatorsType<T>, options: WriteOptions = {}): Promise<UpdateResult> {
         const response = await this.grpc.updateDocument({
             database: this.database,
             collection: this.name,
             id: create(ObjectIdSchema, { hex: id }),
             update: toProtoUpdate(update),
+            idempotencyKey: options.idempotencyKey ?? '',
         }, { headers: this.headers });
 
         return {
@@ -445,25 +449,26 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Update a single document.
      */
-    async updateOne(filter: import('./types').Filter<T>, update: UpdateOperatorsType<T>): Promise<UpdateResult> {
+    async updateOne(filter: import('./types').Filter<T>, update: UpdateOperatorsType<T>, options: WriteOptions = {}): Promise<UpdateResult> {
         const id = (filter as any)._id;
         if (id) {
-            return this.updateById(id, update);
+            return this.updateById(id, update, options);
         }
         // For non-ID updates, use updateMany with a limit concept?
         // Fallback to updateMany for now as we don't have updateOne RPC
-        return this.updateMany(filter, update);
+        return this.updateMany(filter, update, options);
     }
 
     /**
      * Update multiple documents.
      */
-    async updateMany(filter: import('./types').Filter<T>, update: UpdateOperatorsType<T>): Promise<UpdateResult> {
+    async updateMany(filter: import('./types').Filter<T>, update: UpdateOperatorsType<T>, options: WriteOptions = {}): Promise<UpdateResult> {
         const response = await this.grpc.updateMany({
             database: this.database,
             collection: this.name,
             filter: toProtoFilter(filter),
             update: toProtoUpdate(update),
+            idempotencyKey: options.idempotencyKey ?? '',
         }, { headers: this.headers });
 
         return {
@@ -476,19 +481,20 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Delete a document by ID.
      */
-    async deleteById(id: ObjectId): Promise<DeleteResult> {
+    async deleteById(id: ObjectId, options: WriteOptions = {}): Promise<DeleteResult> {
         const off = this.offline;
-        if (!off) return this.serverDeleteById(id);
-        await off.enqueue({ database: this.database, collection: this.name, id, op: 'delete' });
+        if (!off) return this.serverDeleteById(id, options);
+        await off.enqueue({ database: this.database, collection: this.name, id, op: 'delete', key: options.idempotencyKey });
         return { deletedCount: 1, acknowledged: false };
     }
 
     /** @internal Delete on the server, bypassing the offline cache. */
-    async serverDeleteById(id: ObjectId): Promise<DeleteResult> {
+    async serverDeleteById(id: ObjectId, options: WriteOptions = {}): Promise<DeleteResult> {
         await this.grpc.deleteDocument({
             database: this.database,
             collection: this.name,
             id: create(ObjectIdSchema, { hex: id }),
+            idempotencyKey: options.idempotencyKey ?? '',
         }, { headers: this.headers });
 
         return {
@@ -500,23 +506,24 @@ export class Collection<T extends Record<string, unknown> = Document> {
     /**
      * Delete a single document.
      */
-    async deleteOne(filter: import('./types').Filter<T>): Promise<DeleteResult> {
+    async deleteOne(filter: import('./types').Filter<T>, options: WriteOptions = {}): Promise<DeleteResult> {
         const id = (filter as any)._id;
         if (id) {
-            return this.deleteById(id);
+            return this.deleteById(id, options);
         }
         // Fallback to deleteMany
-        return this.deleteMany(filter);
+        return this.deleteMany(filter, options);
     }
 
     /**
      * Delete multiple documents.
      */
-    async deleteMany(filter: import('./types').Filter<T>): Promise<DeleteResult> {
+    async deleteMany(filter: import('./types').Filter<T>, options: WriteOptions = {}): Promise<DeleteResult> {
         const response = await this.grpc.deleteMany({
             database: this.database,
             collection: this.name,
             filter: toProtoFilter(filter),
+            idempotencyKey: options.idempotencyKey ?? '',
         }, { headers: this.headers });
 
         return {

@@ -13,9 +13,9 @@ function fakeWriter() {
         if (fail) throw fail();
     };
     const writer: ServerWriter = {
-        insert: (db, c, doc) => run(['insert', doc._id, doc]),
-        update: (db, c, id, update) => run(['update', id, update]),
-        delete: (db, c, id) => run(['delete', id]),
+        insert: (db, c, doc, key) => run(['insert', doc._id, doc, key]),
+        update: (db, c, id, update, key) => run(['update', id, update, key]),
+        delete: (db, c, id, key) => run(['delete', id, key]),
     };
     return { writer, calls, setFail: (f: (() => unknown) | null) => (fail = f) };
 }
@@ -27,6 +27,38 @@ const flushAll = async (s: OfflineSync) => {
 };
 
 describe('OfflineSync', () => {
+    it('sends the same idempotency key on every retry of a write', async () => {
+        const w = fakeWriter();
+        w.setFail(offline);
+        const sync = new OfflineSync({ store: memoryStore() }, w.writer, 'alice');
+        await sync.enqueue({ database: 'd', collection: 'c', id: 'a', op: 'update', update: { $inc: { n: 1 } } });
+        await sync.enqueue({ database: 'd', collection: 'c', id: 'a', op: 'delete', key: 'mine' });
+        await flushAll(sync);
+        w.setFail(null);
+        await sync.waitForPendingWrites();
+
+        const updates = w.calls.filter((c) => c[0] === 'update');
+        expect(updates.length).toBeGreaterThan(1);
+        const key = updates[0][3];
+        expect(typeof key).toBe('string');
+        expect((key as string).length).toBeGreaterThan(0);
+        expect(updates.every((c) => c[3] === key)).toBe(true);
+        expect(w.calls.find((c) => c[0] === 'delete')?.[2]).toBe('mine');
+        sync.close();
+    });
+
+    it('derives a stable key for writes queued before keys existed', async () => {
+        const store = memoryStore();
+        const w = fakeWriter();
+        // An outbox entry from an older SDK version, without a key.
+        await store.write([['alice|o|00000000000000000042', { seq: 42, database: 'd', collection: 'c', id: 'a', op: 'delete' }]]);
+        const sync = new OfflineSync({ store }, w.writer, 'alice');
+        await sync.waitForPendingWrites();
+        const call = w.calls.find((c) => c[0] === 'delete');
+        expect(call?.[2]).toBe('outbox-42-a');
+        sync.close();
+    });
+
     it('shows queued writes at once and sends them in order when back online', async () => {
         const store = memoryStore();
         const w = fakeWriter();

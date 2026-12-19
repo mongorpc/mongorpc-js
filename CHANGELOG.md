@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Idempotent writes.** `insertOne`, `insertMany`, `updateById`, `updateOne`, `updateMany`, `deleteById`, `deleteOne` and `deleteMany` take `{ idempotencyKey }`; a v2.0 server applies a write with a given key once. The offline outbox gives every queued write a key and sends it on each retry, so replayed `$inc`/`$push` no longer apply twice.
 - **Browser and edge support**: the client now uses Connect-ES v2 with `@connectrpc/connect-web`, so it runs on `fetch` in browsers, Node 18+, Deno, Bun, Cloudflare Workers and Vercel Edge.
 - New client options: `baseUrl`, `protocol` (`'connect'` or `'grpc-web'`), `useBinaryFormat`, `fetch`, `interceptors`, and `transport` to bring your own (for example gRPC over HTTP/2 from `@connectrpc/connect-node`).
 - `Uint8Array` values are sent as `bytesValue`.
