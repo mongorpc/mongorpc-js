@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
 - New client options: `baseUrl`, `protocol` (`'connect'` or `'grpc-web'`), `useBinaryFormat`, `fetch`, `interceptors`, and `transport` to bring your own (for example gRPC over HTTP/2 from `@connectrpc/connect-node`).
 - `Uint8Array` values are sent as `bytesValue`.
 - **Resumable `watch()`**: reconnects with backoff after network failures and resumes from the last resume token (including server heartbeats), so no change is missed. Yields `{ operationType: 'resync' }` when the server can no longer resume. New options `resumeAfter`, `startAfter`, `signal`, `reconnect` and `onResumeToken`; events carry `documentKey`, `clusterTime` and `resumeToken`. Needs server v2.0 for heartbeats; works with older servers without them.
+- **Offline support** (`offline: { store }`): a cache of documents and query results (`memoryStore()` or `indexedDBStore(name)`), a write queue for `insertOne`, `updateById` and `deleteById` that is applied locally at once and replayed in order when online, local query evaluation for common operators, snapshot `metadata: { fromCache, hasPendingWrites }`, `source` read option, `onSyncError`, `waitForPendingWrites()`, `pendingWriteCount()` and `clearPersistence()`.
+- Documents with a 24-hex-character string `_id` are sent with an ObjectId `_id`, so ids read from the server round-trip.
 - `onSnapshot` and `onQuerySnapshot` survive disconnects, re-read after a resync, and accept `{ signal, reconnect }`.
 
 ### Changed

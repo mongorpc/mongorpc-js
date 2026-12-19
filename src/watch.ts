@@ -39,7 +39,9 @@ export interface WatchOptions {
     reconnect?: boolean | ReconnectOptions;
     /**
      * Called with every resume token the server sends, including heartbeats
-     * that carry no event. Persist the latest one to resume across restarts.
+     * that carry no event. For a token that came with an event, it is called
+     * after the consumer has handled that event. Persist the latest one to
+     * resume across restarts.
      */
     onResumeToken?: (token: Uint8Array) => void;
 }
@@ -109,14 +111,19 @@ export async function* resumableStream<E>(
             try {
                 for await (const resp of open({ resumeAfter, startAfter }, signal)) {
                     attempts = 0;
-                    if (resp.resumeToken && resp.resumeToken.length > 0) {
-                        resumeAfter = resp.resumeToken;
+                    const token = resp.resumeToken && resp.resumeToken.length > 0 ? resp.resumeToken : undefined;
+                    if (token) {
+                        resumeAfter = token;
                         startAfter = undefined;
-                        options.onResumeToken?.(resp.resumeToken);
                     }
                     if (resp.event !== undefined) {
                         yield { kind: 'event', event: resp.event, resumeToken: resumeAfter };
+                        // Report the token only once the consumer has handled the event,
+                        // so a persisted token never skips an unprocessed change.
+                        if (token) options.onResumeToken?.(token);
                         if (isTerminal(resp.event)) return;
+                    } else if (token) {
+                        options.onResumeToken?.(token);
                     }
                 }
                 // The server closed the stream cleanly; reconnect from the token.

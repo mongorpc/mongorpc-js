@@ -8,6 +8,7 @@ import { MongoRPC } from './gen/mongorpc/v1/mongorpc_pb.js';
 import type { MongoRPCClientOptions } from './types';
 import { createTransport } from './transport';
 import { Collection } from './collection';
+import { OfflineSync, tokenSubject } from './offline/sync';
 
 /**
  * MongoRPCClient provides a connection to a MongoRPC server.
@@ -17,11 +18,100 @@ export class MongoRPCClient {
     private readonly client: Client<typeof MongoRPC>;
     private readonly options: MongoRPCClientOptions;
 
+    private readonly offlineSync?: OfflineSync;
+    private readonly watches = new Map<string, { count: number; abort: AbortController }>();
+
     constructor(options: MongoRPCClientOptions) {
         this.options = options;
 
         this.transport = createTransport(options);
         this.client = createClient(MongoRPC, this.transport);
+
+        if (options.offline) {
+            const coll = (db: string, name: string) => this.db(db).collection(name);
+            this.offlineSync = new OfflineSync(options.offline, {
+                insert: async (db, c, doc) => void (await coll(db, c).serverInsertOne(doc)),
+                update: async (db, c, id, update) => void (await coll(db, c).serverUpdateById(id, update)),
+                delete: async (db, c, id) => void (await coll(db, c).serverDeleteById(id)),
+            }, tokenSubject(options.token));
+        }
+    }
+
+    /** @internal The offline engine, when offline support is on. */
+    get offline(): OfflineSync | undefined {
+        return this.offlineSync;
+    }
+
+    /**
+     * @internal Keep one change stream per collection open while live
+     * snapshots need it, feeding changes into the offline cache.
+     */
+    retainWatch(database: string, collection: string): () => void {
+        const off = this.offlineSync;
+        if (!off) return () => {};
+        const key = `${database}\u0000${collection}`;
+        let entry = this.watches.get(key);
+        if (!entry) {
+            entry = { count: 0, abort: new AbortController() };
+            this.watches.set(key, entry);
+            void this.runWatch(off, database, collection, entry.abort.signal);
+        }
+        entry.count++;
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            if (--entry!.count === 0) {
+                entry!.abort.abort();
+                this.watches.delete(key);
+            }
+        };
+    }
+
+    private async runWatch(off: OfflineSync, database: string, collection: string, signal: AbortSignal): Promise<void> {
+        const store = this.options.offline!.store;
+        const tokenKey = off.tokenKey(database, collection);
+        const saved = await store.get<Uint8Array>(tokenKey);
+        try {
+            const changes = this.db(database).collection(collection).watch({
+                signal,
+                resumeAfter: saved,
+                onResumeToken: (token) => void store.write([[tokenKey, token]]),
+            });
+            for await (const change of changes) {
+                if (change.operationType === 'resync') {
+                    await store.write([[tokenKey, undefined]]);
+                    off.resync(database, collection);
+                } else {
+                    await off.applyChange(database, collection, change as never);
+                }
+            }
+        } catch (err) {
+            // Errors a reconnect cannot fix (for example PermissionDenied):
+            // stop watching; snapshots keep serving the cache.
+            this.options.offline?.onSyncError?.({ error: err });
+        }
+    }
+
+    /**
+     * Resolves once every write queued while offline has been confirmed or
+     * rejected by the server. Resolves at once when offline support is off.
+     */
+    async waitForPendingWrites(): Promise<void> {
+        await this.offlineSync?.waitForPendingWrites();
+    }
+
+    /** Number of queued writes the server has not confirmed yet. */
+    async pendingWriteCount(): Promise<number> {
+        return (await this.offlineSync?.pendingCount()) ?? 0;
+    }
+
+    /**
+     * Delete this user's cached data and any writes still queued. Call on
+     * sign-out.
+     */
+    async clearPersistence(): Promise<void> {
+        await this.offlineSync?.clear();
     }
 
     /**
@@ -63,7 +153,9 @@ export class MongoRPCClient {
      * Close the client connection.
      */
     async close(): Promise<void> {
-        // Transport cleanup (if needed)
+        for (const { abort } of this.watches.values()) abort.abort();
+        this.watches.clear();
+        this.offlineSync?.close();
     }
 }
 

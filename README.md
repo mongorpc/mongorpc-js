@@ -175,6 +175,50 @@ for await (const change of users.watch({
 A resumed stream can repeat the last change, so apply changes idempotently
 by `documentKey._id`.
 
+## Offline support
+
+Turn on the offline cache and the app keeps working without a connection:
+reads fall back to cached data, and writes by id are applied locally at once
+and sent, in order, when the connection returns.
+
+```typescript
+import { MongoRPCClient, indexedDBStore } from '@mongorpc/client';
+
+const client = new MongoRPCClient({
+  baseUrl: 'https://api.example.com',
+  token,
+  offline: {
+    store: indexedDBStore('my-app'), // memoryStore() in Node or tests
+    onSyncError: ({ write, error }) => console.warn('write rejected', write, error),
+  },
+});
+
+const todos = client.db('app').collection<Todo>('todos');
+
+// Emits the cached result at once, then the server result, then every change.
+for await (const snap of todos.onQuerySnapshot({ done: false })) {
+  render(snap.documents, snap.metadata); // { fromCache, hasPendingWrites }
+}
+
+// Works offline: the new todo shows up in the snapshot immediately.
+const { insertedId } = await todos.insertOne({ title: 'Buy milk', done: false });
+await todos.updateById(insertedId, { $set: { done: true } });
+
+await client.waitForPendingWrites(); // resolves once the server has them
+await client.clearPersistence();     // on sign-out
+```
+
+How it behaves:
+
+- `find`, `findOne` and `findById` take `{ source: 'default' | 'server' | 'cache' }`. `default` asks the server and uses the cache when the server cannot be reached.
+- Queries using `$eq $ne $gt $gte $lt $lte $in $nin $exists $and $or $nor` and dotted paths are answered from the cache. Other filters return their last server result.
+- `insertOne`, `updateById`, `deleteById` (and `updateOne`/`deleteOne` by `_id`) are queued and return at once with `acknowledged: false`. Inserts get a client-generated ObjectId, so a replay never creates a duplicate. Other writes (`updateMany`, `deleteMany`, `insertMany`, ...) go straight to the server.
+- Conflicts resolve as server wins, with your pending writes re-applied on top. A write the server rejects is dropped, its local effect undone, and reported to `onSyncError`.
+- `$set`, `$unset` and inserts are safe to replay. `$inc`, `$push` and similar can apply twice if the connection drops after the server committed but before it replied.
+- Use one client per store: two browser tabs sharing an `indexedDBStore` can both send the same queued write.
+- The cache is kept per user (the token's `sub`), and live snapshots share one resumable change stream per collection, which picks up where it left off after a reconnect.
+- Only what the server returns is cached, so server read rules decide what the cache can hold. Use server v2.0, which applies read rules to each document `find` returns.
+
 ## TypeScript
 
 ```typescript
