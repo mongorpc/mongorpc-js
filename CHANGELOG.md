@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-19
 
 ### Added
 - **Idempotent writes.** `insertOne`, `insertMany`, `updateById`, `updateOne`, `updateMany`, `deleteById`, `deleteOne` and `deleteMany` take `{ idempotencyKey }`; a v2.0 server applies a write with a given key once. The offline outbox gives every queued write a key and sends it on each retry, so replayed `$inc`/`$push` no longer apply twice.
