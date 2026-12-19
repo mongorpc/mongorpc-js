@@ -1,6 +1,6 @@
 {
   "name": "@mongorpc/client",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "TypeScript/JavaScript client for MongoRPC: browsers, Node, Deno, Bun and edge runtimes",
   "type": "module",
   "main": "./dist/index.cjs",
