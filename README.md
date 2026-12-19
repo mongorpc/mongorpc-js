@@ -215,6 +215,7 @@ How it behaves:
 - `insertOne`, `updateById`, `deleteById` (and `updateOne`/`deleteOne` by `_id`) are queued and return at once with `acknowledged: false`. Inserts get a client-generated ObjectId, so a replay never creates a duplicate. Other writes (`updateMany`, `deleteMany`, `insertMany`, ...) go straight to the server.
 - Conflicts resolve as server wins, with your pending writes re-applied on top. A write the server rejects is dropped, its local effect undone, and reported to `onSyncError`.
 - `$set`, `$unset` and inserts are safe to replay. `$inc`, `$push` and similar can apply twice if the connection drops after the server committed but before it replied.
+- Use one client per store: two browser tabs sharing an `indexedDBStore` can both send the same queued write.
 - The cache is kept per user (the token's `sub`), and live snapshots share one resumable change stream per collection, which picks up where it left off after a reconnect.
 - Only what the server returns is cached, so server read rules decide what the cache can hold. Use server v2.0, which applies read rules to each document `find` returns.
 

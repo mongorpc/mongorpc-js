@@ -155,7 +155,7 @@ export class OfflineSync {
         return `${this.prefix}q|${enc(db)}|${enc(coll)}|${stableStringify([q.filter ?? {}, q.sort ?? {}, q.limit ?? 0, q.skip ?? 0])}`;
     }
     private outboxKey(seq: number): string {
-        return `${this.prefix}o|${String(seq).padStart(15, '0')}`;
+        return `${this.prefix}o|${String(seq).padStart(20, '0')}`;
     }
     tokenKey(db: string, coll: string): string {
         return `${this.prefix}t|${enc(db)}|${enc(coll)}`;
@@ -311,7 +311,10 @@ export class OfflineSync {
     /** Queue a write, show it locally at once, and try to send it. */
     async enqueue(write: Omit<PendingWrite, 'seq'>): Promise<void> {
         await this.seqLoaded;
-        const entry: PendingWrite = { ...write, seq: ++this.seq };
+        // Time-based sequence numbers keep order across restarts, and make it
+        // unlikely that two tabs sharing one store pick the same key.
+        this.seq = Math.max(this.seq + 1, Date.now() * 1000 + Math.floor(Math.random() * 1000));
+        const entry: PendingWrite = { ...write, seq: this.seq };
         await this.store.write([[this.outboxKey(entry.seq), entry]]);
         this.notify(write.database, write.collection);
         void this.flush();
