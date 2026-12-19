@@ -31,6 +31,8 @@ describe('matches', () => {
 
     it('rejects operators it cannot evaluate', () => {
         expect(canMatchLocally({ n: { $regex: 'a' } })).toBe(false);
+        expect(canMatchLocally({ name: /^a/ })).toBe(false);
+        expect(canMatchLocally({ name: { $in: [/^a/, 'b'] } })).toBe(false);
         expect(canMatchLocally({ $text: { $search: 'a' } })).toBe(false);
         expect(canMatchLocally({ $or: [{ n: { $gt: 1 } }] })).toBe(true);
         expect(() => matches(doc, { n: { $regex: 'a' } })).toThrow();

@@ -30,3 +30,9 @@ describe('value conversion', () => {
             .toEqual({ type: 'Point', coordinates: [4.9, 52.37] });
     });
 });
+
+describe('regex options', () => {
+    it('keeps extended (x) patterns as strings', () => {
+        expect(fromProtoValue({ valueType: { case: 'regexValue', value: { pattern: '^a b$', options: 'x' } } } as any)).toBe('^a b$');
+    });
+});

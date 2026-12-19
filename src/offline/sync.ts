@@ -114,6 +114,7 @@ export function tokenSubject(token: string | undefined): string {
 function stableStringify(v: unknown): string {
     if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
     if (v instanceof Date) return JSON.stringify({ $date: v.toISOString() });
+    if (v instanceof RegExp) return JSON.stringify({ $regex: v.source, $options: v.flags });
     if (typeof v === 'bigint') return v.toString();
     if (v && typeof v === 'object') {
         return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableStringify((v as Doc)[k])}`).join(',')}}`;

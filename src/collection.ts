@@ -186,6 +186,8 @@ export function fromProtoValue(v: Value | undefined): unknown {
         case 'decimal128Value': return value.value;
         case 'uuidValue': return value.value;
         case 'regexValue': {
+            // JavaScript has no extended (x) mode: keep such patterns as strings.
+            if (value.options.includes('x')) return value.pattern;
             const flags = [...value.options].filter((f) => 'ims'.includes(f)).join('');
             try {
                 return new RegExp(value.pattern, flags);
@@ -838,7 +840,8 @@ export class Collection<T extends Record<string, unknown> = Document> {
             let last = '';
             const emit = async (): Promise<S | null> => {
                 const snap = await build(!fromServer || !off.online);
-                const key = JSON.stringify(snap, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+                const key = JSON.stringify(snap, (_k, v) =>
+                    typeof v === 'bigint' ? v.toString() : v instanceof RegExp ? `/${v.source}/${v.flags}` : v);
                 if (key === last) return null;
                 last = key;
                 return snap;
