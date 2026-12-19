@@ -49,13 +49,34 @@ Calling from a browser on another origin needs the server started with `--cors-o
 |--------|---------|-------------|
 | `address` | | `host:port` of the server |
 | `baseUrl` | | Full URL, overrides `address` |
-| `secure` | `false` | Use https when building the URL from `address` |
+| `secure` | https unless loopback | Scheme for a bare `address`: `true` for https, `false` for plain http |
 | `protocol` | `'connect'` | `'connect'` or `'grpc-web'` |
 | `useBinaryFormat` | `true` | Binary protobuf instead of JSON (Connect only) |
 | `fetch` | `globalThis.fetch` | Custom fetch implementation |
 | `interceptors` | | Connect interceptors for every call |
 | `transport` | | Your own Connect transport; other transport options are ignored |
 | `apiKey` / `token` | | Sent as `x-api-key` / `Authorization: Bearer` |
+
+### Connecting securely
+
+A bare `address` uses https for every host except loopback (`localhost`, `127.0.0.1`, `[::1]`), so API keys and tokens are never sent in plaintext over the network. A local dev server needs no setup. Pass `secure: false` (or an `http://` `baseUrl`) to talk plain http to another host, for example a dev server on your LAN; credentials then travel unencrypted.
+
+The runtime's `fetch` does the TLS, with the platform's trust store. For a server with a private or self-signed CA in Node, either start Node with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`, or use the Node transport with the CA:
+
+```typescript
+import { readFileSync } from 'node:fs';
+import { createGrpcTransport } from '@connectrpc/connect-node';
+
+const client = new MongoRPCClient({
+  transport: createGrpcTransport({
+    baseUrl: 'https://mongorpc.internal:50051',
+    nodeOptions: { ca: readFileSync('/etc/mongorpc/ca.pem') },
+  }),
+  token: jwt,
+});
+```
+
+Browsers only trust CAs installed in the operating system or browser.
 
 ## Two API Styles
 

@@ -95,6 +95,7 @@ export {
 export {
     createTransport,
     resolveBaseUrl,
+    isLoopbackHost,
     type Protocol,
     type TransportOptions,
 } from './transport';

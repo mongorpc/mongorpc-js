@@ -20,7 +20,11 @@ export interface TransportOptions {
     address?: string;
     /** Full base URL, e.g. `https://api.example.com`. Takes precedence over `address`. */
     baseUrl?: string;
-    /** Use https when building the URL from `address`. */
+    /**
+     * Scheme for a bare `address`. `true` uses https, `false` uses plain
+     * http (credentials travel unencrypted). Left unset, https is used for
+     * every host except loopback (`localhost`, `127.0.0.1`, `[::1]`).
+     */
     secure?: boolean;
     /** Wire protocol for the built-in transport. Defaults to `'connect'`. */
     protocol?: Protocol;
@@ -51,10 +55,43 @@ export function resolveBaseUrl(options: Pick<TransportOptions, 'address' | 'base
     if (!options.address) {
         throw new Error('MongoRPC: set `address`, `baseUrl` or `transport`');
     }
-    if (/^https?:\/\//.test(options.address)) {
+    if (/^https?:\/\//i.test(options.address)) {
         return options.address.replace(/\/+$/, '');
     }
-    return `${options.secure ? 'https' : 'http'}://${options.address}`;
+    const host = hostOf(options.address);
+    const secure = options.secure ?? !(host !== undefined && isLoopbackHost(host));
+    return `${secure ? 'https' : 'http'}://${options.address}`;
+}
+
+/**
+ * The hostname `address` resolves to, as the URL parser sees it: lowercased,
+ * with query, path and userinfo removed and IP addresses normalised
+ * (`127.1` -> `127.0.0.1`, `[0:0::1]` -> `[::1]`). Undefined if unparsable.
+ */
+function hostOf(address: string): string | undefined {
+    try {
+        return new URL(`http://${address}`).hostname;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Whether `host` names this machine: `localhost`, `*.localhost`,
+ * `127.0.0.0/8` or `::1`.
+ */
+export function isLoopbackHost(host: string): boolean {
+    let h = host.toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+    if (h.endsWith('.')) h = h.slice(0, -1);
+    if (h === 'localhost' || h.endsWith('.localhost')) return true;
+    if (h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+    const parts = h.split('.');
+    return (
+        parts.length === 4 &&
+        parts[0] === '127' &&
+        parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
+    );
 }
 
 /**
