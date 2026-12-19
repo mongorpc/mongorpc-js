@@ -223,12 +223,14 @@ How it behaves:
 ## TypeScript
 
 ```typescript
-interface User {
+// Use a type alias (not an interface) so it fits the document constraint.
+type User = {
   _id?: string;
   name: string;
   email: string;
   age: number;
-}
+  createdAt?: Date; // stored as a BSON date (server 2.0.1+)
+};
 
 // Type-safe operations
 const users = db.collection<User>('users');

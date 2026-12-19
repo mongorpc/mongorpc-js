@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- `Date` values are sent as BSON dates instead of ISO strings, so they sort, compare and index as dates and match what the other SDKs write. **Needs server 2.0.1 or later**, which accepts dates; server 2.0.0 rejects them.
+- `RegExp` values are sent as MongoDB regexes (flags `i`, `m`, `s`).
+
+### Fixed
+- Dates read from the server keep their milliseconds. Decimal128 and UUID values are returned as strings, regexes as `RegExp` and geo points as GeoJSON, instead of `null`.
+
 ## [2.0.0] - 2026-12-19
 
 ### Added

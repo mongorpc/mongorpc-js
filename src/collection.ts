@@ -14,7 +14,9 @@ import {
     MapValueSchema,
     ArrayValueSchema,
     ObjectIdSchema,
+    RegexSchema,
 } from './gen/mongorpc/v1/value_pb.js';
+import { timestampFromMs, timestampMs } from '@bufbuild/protobuf/wkt';
 import { type Document as ProtoDocument, DocumentSchema } from './gen/mongorpc/v1/document_pb.js';
 import { type Filter, FilterSchema } from './gen/mongorpc/v1/query_pb.js';
 import { type UpdateSpec, UpdateOperatorsSchema, UpdateSpecSchema } from './gen/mongorpc/v1/write_pb.js';
@@ -96,7 +98,8 @@ export function toChangeEvent<T>(event: ProtoChangeEvent, resumeToken?: Uint8Arr
 /**
  * Convert a JS value to proto Value.
  */
-function toProtoValue(jsValue: unknown): Value {
+/** @internal Exported for tests. */
+export function toProtoValue(jsValue: unknown): Value {
     const v = create(ValueSchema);
 
     if (jsValue === null || jsValue === undefined) {
@@ -129,8 +132,15 @@ function toProtoValue(jsValue: unknown): Value {
     }
 
     if (jsValue instanceof Date) {
-        // Use timestamp
-        v.valueType = { case: 'stringValue', value: jsValue.toISOString() };
+        // Stored as a BSON date (needs server 2.0.1 or later).
+        v.valueType = { case: 'timestampValue', value: timestampFromMs(jsValue.getTime()) };
+        return v;
+    }
+
+    if (jsValue instanceof RegExp) {
+        // MongoDB understands the i, m and s flags.
+        const options = [...jsValue.flags].filter((f) => 'ims'.includes(f)).sort().join('');
+        v.valueType = { case: 'regexValue', value: create(RegexSchema, { pattern: jsValue.source, options }) };
         return v;
     }
 
@@ -158,7 +168,8 @@ function toProtoValue(jsValue: unknown): Value {
 /**
  * Convert proto Value to JS value.
  */
-function fromProtoValue(v: Value | undefined): unknown {
+/** @internal Exported for tests. */
+export function fromProtoValue(v: Value | undefined): unknown {
     if (!v || !v.valueType) return null;
 
     const { case: typeName, value } = v.valueType;
@@ -171,7 +182,18 @@ function fromProtoValue(v: Value | undefined): unknown {
         case 'doubleValue': return value;
         case 'stringValue': return value;
         case 'bytesValue': return value;
-        case 'timestampValue': return new Date(Number((value as any).seconds) * 1000);
+        case 'timestampValue': return new Date(timestampMs(value));
+        case 'decimal128Value': return value.value;
+        case 'uuidValue': return value.value;
+        case 'regexValue': {
+            const flags = [...value.options].filter((f) => 'ims'.includes(f)).join('');
+            try {
+                return new RegExp(value.pattern, flags);
+            } catch {
+                return value.pattern; // a pattern JavaScript cannot compile
+            }
+        }
+        case 'geoPointValue': return { type: 'Point', coordinates: [value.longitude, value.latitude] };
         case 'objectIdValue': return (value as ProtoObjectId).hex;
         case 'arrayValue': return (value as ArrayValue).values.map(fromProtoValue);
         case 'mapValue': {
