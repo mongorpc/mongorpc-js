@@ -3,19 +3,19 @@
  * Provides elevated access to MongoRPC with rule bypass.
  */
 
-import { createPromiseClient, PromiseClient, Transport } from '@connectrpc/connect';
-import { createGrpcTransport } from '@connectrpc/connect-node';
-import { MongoRPC } from './gen/mongorpc/v1/mongorpc_connect.js';
+import { createClient, type Client } from '@connectrpc/connect';
+import { MongoRPC } from './gen/mongorpc/v1/mongorpc_pb.js';
+import { createTransport, type TransportOptions } from './transport';
 
-export interface AdminClientConfig {
-    /** Server address (e.g., 'localhost:50051') */
-    address: string;
+/**
+ * Admin client configuration. Admin credentials bypass security rules, so
+ * only use the admin client in trusted server-side code, never in a browser.
+ */
+export interface AdminClientConfig extends TransportOptions {
     /** Admin API key */
     adminKey: string;
     /** Admin API secret */
     adminSecret: string;
-    /** Use HTTPS */
-    secure?: boolean;
 }
 
 export interface IndexInfo {
@@ -52,20 +52,12 @@ export interface CollectionOptions {
  * All operations bypass security rules.
  */
 export class MongoRPCAdminClient {
-    private readonly client: PromiseClient<typeof MongoRPC>;
+    private readonly client: Client<typeof MongoRPC>;
     private readonly adminKey: string;
     private readonly adminSecret: string;
 
     constructor(config: AdminClientConfig) {
-        // Create gRPC transport
-        const transport = createGrpcTransport({
-            baseUrl: config.secure
-                ? `https://${config.address}`
-                : `http://${config.address}`,
-            httpVersion: '2',
-        });
-
-        this.client = createPromiseClient(MongoRPC, transport);
+        this.client = createClient(MongoRPC, createTransport(config));
         this.adminKey = config.adminKey;
         this.adminSecret = config.adminSecret;
     }
@@ -88,7 +80,7 @@ export class MongoRPCAdminClient {
     }
 
     /** @internal */
-    get grpcClient(): PromiseClient<typeof MongoRPC> {
+    get grpcClient(): Client<typeof MongoRPC> {
         return this.client;
     }
 }

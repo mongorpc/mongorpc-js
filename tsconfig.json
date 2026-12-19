@@ -3,7 +3,8 @@
         "target": "ES2022",
         "module": "ESNext",
         "lib": [
-            "ES2022"
+            "ES2022",
+            "DOM"
         ],
         "moduleResolution": "bundler",
         "declaration": true,
@@ -21,9 +22,7 @@
         "forceConsistentCasingInFileNames": true,
         "resolveJsonModule": true,
         "isolatedModules": true,
-        "types": [
-            "node"
-        ]
+        "types": []
     },
     "include": [
         "src/**/*"

@@ -1,7 +1,7 @@
 {
   "name": "@mongorpc/client",
   "version": "1.0.0",
-  "description": "TypeScript/JavaScript client for MongoRPC",
+  "description": "TypeScript/JavaScript client for MongoRPC: browsers, Node, Deno, Bun and edge runtimes",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -22,14 +22,19 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "clean": "rm -rf dist",
-    "prepublishOnly": "pnpm build"
+    "prepublishOnly": "pnpm build",
+    "generate": "buf generate --config '{\"version\":\"v2\",\"modules\":[{\"path\":\"proto\"}]}' --path proto/mongorpc/v1"
   },
   "keywords": [
     "mongodb",
     "grpc",
     "rpc",
     "client",
-    "typescript"
+    "typescript",
+    "connect",
+    "browser",
+    "edge",
+    "cloudflare-workers"
   ],
   "author": "MongoRPC",
   "license": "Apache-2.0",
@@ -46,11 +51,7 @@
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.76.0",
-    "@bufbuild/protobuf": "^1.10.1",
-    "@bufbuild/protoc-gen-es": "^1.10.1",
-    "@connectrpc/connect": "^1.7.0",
-    "@connectrpc/connect-node": "^1.7.0",
-    "@connectrpc/protoc-gen-connect-es": "^1.7.0",
+    "@bufbuild/protoc-gen-es": "^2.17.0",
     "@types/node": "^22.20.8",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
@@ -62,5 +63,10 @@
     "overrides": {
       "undici": "^6.29.2"
     }
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect": "^2.4.1",
+    "@connectrpc/connect-web": "^2.4.1"
   }
 }

@@ -1,11 +1,12 @@
 /**
- * MongoRPC Client using generated Connect-ES gRPC client.
+ * MongoRPC client built on Connect-ES. Runs anywhere `fetch` exists:
+ * browsers, Node 18+, Deno, Bun and edge runtimes.
  */
 
-import { createPromiseClient, PromiseClient, Transport } from '@connectrpc/connect';
-import { createGrpcTransport } from '@connectrpc/connect-node';
-import { MongoRPC } from './gen/mongorpc/v1/mongorpc_connect.js';
+import { createClient, type Client, type Transport } from '@connectrpc/connect';
+import { MongoRPC } from './gen/mongorpc/v1/mongorpc_pb.js';
 import type { MongoRPCClientOptions } from './types';
+import { createTransport } from './transport';
 import { Collection } from './collection';
 
 /**
@@ -13,22 +14,14 @@ import { Collection } from './collection';
  */
 export class MongoRPCClient {
     private readonly transport: Transport;
-    private readonly client: PromiseClient<typeof MongoRPC>;
+    private readonly client: Client<typeof MongoRPC>;
     private readonly options: MongoRPCClientOptions;
 
     constructor(options: MongoRPCClientOptions) {
         this.options = options;
 
-        // Create gRPC transport
-        this.transport = createGrpcTransport({
-            baseUrl: options.secure
-                ? `https://${options.address}`
-                : `http://${options.address}`,
-            httpVersion: '2',
-        });
-
-        // Create the gRPC client
-        this.client = createPromiseClient(MongoRPC, this.transport);
+        this.transport = createTransport(options);
+        this.client = createClient(MongoRPC, this.transport);
     }
 
     /**
@@ -41,14 +34,14 @@ export class MongoRPCClient {
     /**
      * Get the underlying gRPC client for advanced usage.
      */
-    get grpcClient(): PromiseClient<typeof MongoRPC> {
+    get grpcClient(): Client<typeof MongoRPC> {
         return this.client;
     }
 
     /**
      * Get the server address.
      */
-    get address(): string {
+    get address(): string | undefined {
         return this.options.address;
     }
 

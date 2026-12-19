@@ -2,6 +2,8 @@
  * Core types for MongoRPC client
  */
 
+import type { TransportOptions } from './transport';
+
 /** ObjectId represents a MongoDB ObjectId */
 export type ObjectId = string;
 
@@ -13,7 +15,7 @@ export type Value =
     | string
     | ObjectId
     | Date
-    | Buffer
+    | Uint8Array
     | Value[]
     | { [key: string]: Value };
 
@@ -121,11 +123,7 @@ export interface ChangeEvent<T = Document> {
 }
 
 /** Client options */
-export interface MongoRPCClientOptions {
-    /** Server address (host:port) */
-    address: string;
-    /** Use TLS */
-    secure?: boolean;
+export interface MongoRPCClientOptions extends TransportOptions {
     /** API key for authentication */
     apiKey?: string;
     /** JWT token for authentication */

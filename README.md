@@ -18,6 +18,45 @@ const client = new MongoRPCClient({ address: 'localhost:50051' });
 const db = client.db('mydb');
 ```
 
+## Runs everywhere
+
+The client uses the [Connect protocol](https://connectrpc.com/docs/protocol) over `fetch`, so the same package works in browsers, Node 18+, Deno, Bun, and edge runtimes such as Cloudflare Workers and Vercel Edge. It needs a MongoRPC server v1.1 or later, which serves gRPC, gRPC-Web and Connect on one port.
+
+```typescript
+// Browser or edge: point at the public URL
+const client = new MongoRPCClient({ baseUrl: 'https://api.example.com', token: jwt });
+
+// gRPC-Web (for example behind an existing Envoy gRPC-Web filter)
+const viaGrpcWeb = new MongoRPCClient({ baseUrl: 'https://api.example.com', protocol: 'grpc-web' });
+
+// JSON on the wire, handy for debugging in devtools
+const debug = new MongoRPCClient({ address: 'localhost:50051', useBinaryFormat: false });
+```
+
+For native gRPC over HTTP/2 in Node (or to talk to a v1.0 server), bring your own transport:
+
+```typescript
+import { createGrpcTransport } from '@connectrpc/connect-node';
+
+const client = new MongoRPCClient({
+  transport: createGrpcTransport({ baseUrl: 'http://localhost:50051' }),
+});
+```
+
+Calling from a browser on another origin needs the server started with `--cors-origins https://your.app`. Keep `MongoRPCAdminClient` on the server side: admin credentials bypass security rules.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `address` | | `host:port` of the server |
+| `baseUrl` | | Full URL, overrides `address` |
+| `secure` | `false` | Use https when building the URL from `address` |
+| `protocol` | `'connect'` | `'connect'` or `'grpc-web'` |
+| `useBinaryFormat` | `true` | Binary protobuf instead of JSON (Connect only) |
+| `fetch` | `globalThis.fetch` | Custom fetch implementation |
+| `interceptors` | | Connect interceptors for every call |
+| `transport` | | Your own Connect transport; other transport options are ignored |
+| `apiKey` / `token` | | Sent as `x-api-key` / `Authorization: Bearer` |
+
 ## Two API Styles
 
 ### Class-based (ORM-like)
